@@ -8,11 +8,14 @@ import java.util.function.Consumer;
 import org.bson.BsonDocument;
 
 import com.hypixel.hytale.server.core.asset.AssetModule;
+import com.hypixel.hytale.protocol.InteractionType;
 import com.hypixel.hytale.protocol.UpdateType;
 import com.hypixel.hytale.protocol.packets.assets.UpdateRecipes;
 import com.hypixel.hytale.protocol.packets.assets.UpdateTranslations;
 import com.hypixel.hytale.server.core.asset.type.item.config.CraftingRecipe;
 import com.hypixel.hytale.server.core.asset.type.item.config.Item;
+import com.hypixel.hytale.server.core.modules.interaction.interaction.config.Interaction;
+import com.hypixel.hytale.server.core.modules.interaction.interaction.config.RootInteraction;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.modules.projectile.config.ProjectileConfig;
@@ -36,6 +39,35 @@ public final class RuntimeAssets {
         AssetModule mod = AssetModule.get();
         for (var p : mod.getAssetPacks()) if (p.getName().contains(PACK_HINT)) return p.getName();
         return mod.getBaseAssetPack().getName();
+    }
+
+    /**
+     * How long a held item's use waits between {@code SpellCrafter_Cast_Begin} and {@code SpellCrafter_Cast_Complete},
+     * in ms, from the item as the game has it now; null when it has no such chain. Read from the steps' packets: the
+     * steps themselves don't say what comes next.
+     */
+    public static Long castMs(String itemId) {
+        try {
+            Item it = itemId == null ? null : Item.getAssetMap().getAsset(itemId);
+            String root = it == null ? null : it.getInteractions().get(InteractionType.Secondary);
+            RootInteraction r = root == null ? null : RootInteraction.getAssetMap().getAsset(root);
+            if (r == null || r.getInteractionIds() == null) return null;
+            for (String id : r.getInteractionIds()) {
+                Interaction step = Interaction.getAssetMap().getAsset(id);
+                boolean begun = false;
+                double seconds = 0;
+                for (int i = 0; step != null && i < 16; i++) {
+                    if (step instanceof SpellInteractions.Complete) return begun ? Math.round(seconds * 1000) : null;
+                    if (step instanceof SpellInteractions.Begin) begun = true;
+                    else if (begun) seconds += Math.max(0, step.getRunTime());
+                    step = step.toPacket() instanceof com.hypixel.hytale.protocol.SimpleInteraction p && p.next >= 0
+                            ? Interaction.getAssetMap().getAsset(p.next) : null;
+                }
+            }
+        } catch (RuntimeException e) {
+            return null; // no answer: the caller uses the spell's own cast time
+        }
+        return null;
     }
 
     /** Registers (or replaces) an item. True when it's in the item map afterwards. */

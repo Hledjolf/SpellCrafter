@@ -49,18 +49,28 @@ public final class Editor {
 
     public static final String DEFAULT_MOD = "default";
     public static final String PROVIDER = "BuffEffects";
+    /** SpellCrafter's own effects, and the game's, as BuffEffects names them: the only ones a new draft starts with. */
+    static final String OWN_EFFECTS = "Hledjolf:SpellCrafter/", VANILLA_EFFECTS = "hytale:";
 
     /**
      * What the editor works with. {@code frequencies} says how often world-controlled conditions hold (the adapter's
      * defaults, with the server's settings over them); anything it can't price is at the best case, with no gate
      * discount (spell-format 13). {@code recipes} writes saved vessels' recipes; null for none (they can only be given). {@code author} and {@code today} go into new drafts'
-     * provenance (the core has no clock).
+     * provenance (the core has no clock). {@code castTimeNote} gives what to say beside a spell's cast time (items that
+     * keep their own), or null.
      */
     public record Context(List<Template> templates, List<Effect> catalog, Profile profile, ServerSettings settings,
-            Frequencies frequencies, RecipeRules recipes, Gta.Reference reference, String author, String today) {
+            Frequencies frequencies, RecipeRules recipes, Gta.Reference reference, String author, String today,
+            java.util.function.Function<String, String> castTimeNote) {
         public Context {
             templates = List.copyOf(templates);
             catalog = List.copyOf(catalog);
+        }
+
+        /** With nothing to say about cast times. */
+        public Context(List<Template> templates, List<Effect> catalog, Profile profile, ServerSettings settings,
+                Frequencies frequencies, RecipeRules recipes, Gta.Reference reference, String author, String today) {
+            this(templates, catalog, profile, settings, frequencies, recipes, reference, author, today, null);
         }
     }
 
@@ -116,6 +126,8 @@ public final class Editor {
     private final Map<String, ModFiles> library = new LinkedHashMap<>();
     private final Deque<Draft> undo = new ArrayDeque<>();
     private final Deque<Draft> redo = new ArrayDeque<>();
+    /** The draft as last opened, made or saved: it has unsaved changes while it differs (release-1.0.2.md 2c). */
+    private Draft clean;
     private Draft draft;
     private Readout readout;
 
@@ -149,7 +161,7 @@ public final class Editor {
     public Outcome run(Json.Obj c) {
         String cmd = str(c, "cmd");
         if (cmd == null) return refuse("unknown_command", "a command has a \"cmd\"", null);
-        if (!cmd.equals("new") && !cmd.equals("open") && !cmd.equals("move") && draft == null) {
+        if (!java.util.Set.of("new", "open", "move", "delete", "unoverride").contains(cmd) && draft == null) {
             return refuse("no_draft", "start a draft first (new or open)", null);
         }
         switch (cmd) {
@@ -194,6 +206,8 @@ public final class Editor {
             case "redo": return redo();
             case "save": return save(c.get("confirm") instanceof Json.Bool b && b.value());
             case "move": return move(str(c, "spell"), str(c, "to"));
+            case "delete": return delete(str(c, "spell"));
+            case "unoverride": return unoverride(str(c, "spell"));
             default: return refuse("unknown_command", "no command \"" + cmd + "\"", null);
         }
     }
@@ -209,16 +223,17 @@ public final class Editor {
         List<Json> payloads = new ArrayList<>();
         for (Template.Slot slot : t.slots()) {
             Effect e = slot.defaultEffect() != null ? catalog.get(slot.defaultEffect()) : null;
+            // The template's own effect; if it isn't loaded, SpellCrafter's first that fits, then the game's. Never
+            // another mod's: the modder picks those (release-1.0.2.md 2a).
             if (e == null || slot.refuses(e) != null) {
                 e = null;
-                for (Effect x : ctx.catalog()) {
-                    if (slot.refuses(x) == null) {
-                        e = x;
-                        break;
+                for (String owner : List.of(OWN_EFFECTS, VANILLA_EFFECTS)) {
+                    for (Effect x : ctx.catalog()) {
+                        if (e == null && x.id().startsWith(owner) && slot.refuses(x) == null) e = x;
                     }
                 }
             }
-            if (e == null) return refuse("no_effect", "no effect in BuffEffects' catalog fits slot \"" + slot.id() + "\"", null);
+            if (e == null) return refuse("no_effect", "no SpellCrafter or game effect fits slot \"" + slot.id() + "\"", null);
             payloads.add(payload(slot.id(), e.id()));
         }
         String name = "New " + t.name();
@@ -233,7 +248,7 @@ public final class Editor {
                 "provenance", JsonWriter.obj("author", new Json.Str(ctx.author()), "created", new Json.Str(ctx.today()),
                         "made_from", Readout.strs(List.of(t.shortName()))),
                 "cost", JsonWriter.obj("mana", new Json.Num(Long.toString(UNRATED_MANA))));
-        return commit(new Draft(spell, t.id(), t.vessels(), false));
+        return markClean(commit(new Draft(spell, t.id(), t.vessels(), false)));
     }
 
     /** Opens a saved spell (from {@code default}, an override, or any mod) as the draft. */
@@ -260,7 +275,7 @@ public final class Editor {
                     if (j instanceof Json.Str js && templates.containsKey(js.value())) template = templates.get(js.value()).id();
                 }
             }
-            return commit(new Draft(s, template, kinds, true));
+            return markClean(commit(new Draft(s, template, kinds, true)));
         }
         return refuse("not_found", "no spell \"" + spellId + "\"", null);
     }
@@ -396,9 +411,25 @@ public final class Editor {
             }
             return change(put(put(draft.spell(), "delivery", d), "payloads", new Json.Arr(payloads)));
         }
-        String a = affects == null ? "others" : affects;
+        // Unnamed, a burst keeps what it catches; a new one catches others, or allies for the Blessing (editor.md 3).
+        String a = affects;
+        if (a == null && d.get("burst") instanceof Json.Obj b && b.get("affects") instanceof Json.Str s) a = s.value();
+        if (a == null) a = draft.template() != null && draft.template().endsWith("blessing") ? "allies" : "others";
+        boolean fresh = !(d.get("burst") instanceof Json.Obj);
         d = put(put(d, "params", put(ps, "burst.radius", milli(radiusMilli))), "burst", JsonWriter.obj("affects", new Json.Str(a)));
-        return change(put(draft.spell(), "delivery", d));
+        Json.Obj s = put(draft.spell(), "delivery", d);
+        // A self spell's target is its caster, so a new burst that keeps the caster would reach nobody else until each
+        // effect's Hits was changed too: its effects go to the burst with it.
+        if (fresh && "self".equals(str(d, "kind")) && (a.equals("allies") || a.equals("all"))) {
+            List<Json> payloads = new ArrayList<>();
+            for (Json j : arr(s, "payloads")) {
+                Json.Obj o = (Json.Obj) j;
+                String t = str(o, "target");
+                payloads.add(o.has("effect") && (t == null || t.equals("target")) ? put(o, "target", new Json.Str("area")) : o);
+            }
+            s = put(s, "payloads", new Json.Arr(payloads));
+        }
+        return change(s);
     }
 
     private String freeId(String prefix) {
@@ -541,7 +572,7 @@ public final class Editor {
         Json.Obj inPack = without(without(spell, "format"), "format_version");
         if (at >= 0) spells.set(at, inPack);
         else spells.add(inPack);
-        Json.Obj newPack = put(pack, "spells", new Json.Arr(spells));
+        Json.Obj newPack = stamped(put(pack, "spells", new Json.Arr(spells)));
         Json.Obj vdoc = f.vessels() != null ? f.vessels() : emptyPack("spellcrafter.vessels", mod);
         List<Json> vs = new ArrayList<>();
         for (Json v : arr(vdoc, "vessels")) if (!(v instanceof Json.Obj o && id.equals(str(o, "spell")))) vs.add(v);
@@ -561,6 +592,7 @@ public final class Editor {
         library.put(where, new ModFiles(newPack, newVessels, f.open()));
         Draft saved = new Draft(spell, draft.template(), draft.vessels(), true);
         draft = saved;
+        clean = saved;
         return new Ok(saved, readout, List.of(new Write(where, "spells", newPack), new Write(where, "vessels", newVessels)), null);
     }
 
@@ -601,7 +633,7 @@ public final class Editor {
         }
         Json.Obj newDefault = put(def.spells(), "spells", new Json.Arr(keep));
         Json.Obj newDefVessels = def.vessels() == null ? null : put(def.vessels(), "vessels", new Json.Arr(defVessels));
-        Json.Obj newTo = put(toPack, "spells", new Json.Arr(moved));
+        Json.Obj newTo = stamped(put(toPack, "spells", new Json.Arr(moved)));
         Json.Obj newToVessels = put(to.vessels() != null ? to.vessels() : emptyPack("spellcrafter.vessels", target),
                 "vessels", new Json.Arr(toVessels));
         Refused bad = checkFiles(newTo, newToVessels);
@@ -615,9 +647,72 @@ public final class Editor {
         library.put(DEFAULT_MOD, new ModFiles(newDefault, newDefVessels, def.open()));
         library.put(target, new ModFiles(newTo, newToVessels, true));
         if (draft != null && spellId.equals(draft.id())) {
+            boolean wasClean = !unsaved();
             draft = new Draft(put(draft.spell(), "id", new Json.Str(newId)), draft.template(), draft.vessels(), true);
+            if (wasClean) clean = draft;
         }
         return new Ok(draft, readout, writes, JsonWriter.obj("id", new Json.Str(newId)));
+    }
+
+    /**
+     * {@code delete(spell)}: a spell of the default mod, and its vessels, leave its files; the old spells file is kept
+     * as {@code spells.bak}, as {@code move} keeps it (release-1.0.2.md 2d). Only the default mod's: another mod's
+     * spell is changed by an override, and that is undone with {@code unoverride}.
+     */
+    public Outcome delete(String spellId) {
+        ModFiles def = library.get(DEFAULT_MOD);
+        Json.Obj s = def == null || spellId == null ? null : findSpell(def.spells(), spellId);
+        if (s == null) {
+            ModFiles o = spellId == null ? null : library.get(overrides(modOf(spellId)));
+            boolean over = o != null && findSpell(o.spells(), spellId) != null;
+            return refuse("not_found", over ? spellId + " is an override: remove the override instead"
+                    : "no spell \"" + spellId + "\" among your spells (default): only those can be deleted", null);
+        }
+        Json.Obj newSpells = put(def.spells(), "spells", new Json.Arr(without(arr(def.spells(), "spells"), "id", spellId)));
+        Json.Obj newVessels = def.vessels() == null ? null
+                : put(def.vessels(), "vessels", new Json.Arr(without(arr(def.vessels(), "vessels"), "spell", spellId)));
+        List<Write> writes = new ArrayList<>();
+        writes.add(new Write(DEFAULT_MOD, "spells.bak", def.spells()));
+        writes.add(new Write(DEFAULT_MOD, "spells", newSpells));
+        if (newVessels != null) writes.add(new Write(DEFAULT_MOD, "vessels", newVessels));
+        library.put(DEFAULT_MOD, new ModFiles(newSpells, newVessels, def.open()));
+        if (draft != null && spellId.equals(draft.id())) {
+            draft = null;
+            clean = null;
+            readout = null;
+            undo.clear();
+            redo.clear();
+        }
+        return new Ok(draft, readout, writes, JsonWriter.obj("id", new Json.Str(spellId)));
+    }
+
+    /**
+     * {@code unoverride(spell)}: the server's override of another mod's spell, and its vessels, leave the override
+     * files, so the mod's own spell is back after the reload (release-1.0.2.md 2d). An open draft of it reopens as the
+     * mod's own.
+     */
+    public Outcome unoverride(String spellId) {
+        String where = spellId == null ? null : overrides(modOf(spellId));
+        ModFiles f = where == null ? null : library.get(where);
+        if (f == null || findSpell(f.spells(), spellId) == null) {
+            return refuse("not_found", spellId + " has no override on this server", null);
+        }
+        Json.Obj newSpells = put(f.spells(), "spells", new Json.Arr(without(arr(f.spells(), "spells"), "id", spellId)));
+        Json.Obj newVessels = f.vessels() == null ? null
+                : put(f.vessels(), "vessels", new Json.Arr(without(arr(f.vessels(), "vessels"), "spell", spellId)));
+        List<Write> writes = new ArrayList<>();
+        writes.add(new Write(where, "spells", newSpells));
+        if (newVessels != null) writes.add(new Write(where, "vessels", newVessels));
+        library.put(where, new ModFiles(newSpells, newVessels, f.open()));
+        if (draft != null && spellId.equals(draft.id())) open(spellId);
+        return new Ok(draft, readout, writes, JsonWriter.obj("id", new Json.Str(spellId)));
+    }
+
+    /** The objects of {@code items} whose {@code key} isn't {@code value}. */
+    private static List<Json> without(List<Json> items, String key, String value) {
+        List<Json> out = new ArrayList<>();
+        for (Json j : items) if (!(j instanceof Json.Obj o && value.equals(str(o, key)))) out.add(j);
+        return out;
     }
 
     /** Both files must load: the pack, the vessels, and the vessels against the pack's spells. */
@@ -633,6 +728,22 @@ public final class Editor {
     }
 
     // ------------------------------------------------------------------------------------------------ state
+
+    /** Whether the draft has changes since it was opened, made or last saved. An untouched new draft has none. */
+    public boolean unsaved() {
+        return draft != null && (clean == null || !clean.spell().equals(draft.spell()) || !clean.vessels().equals(draft.vessels()));
+    }
+
+    /** Drops the draft's unsaved changes: back to how it was opened, made or last saved. */
+    public Outcome discard() {
+        if (draft == null || clean == null) return refuse("no_draft", "nothing is open", null);
+        return show(clean);
+    }
+
+    private Outcome markClean(Outcome o) {
+        if (o instanceof Ok) clean = draft;
+        return o;
+    }
 
     private Outcome change(Json.Obj spell) {
         return commit(new Draft(spell, draft.template(), draft.vessels(), draft.saved()));
@@ -697,6 +808,10 @@ public final class Editor {
             }
         }
         if (spell.delivery().kind().equals("area")) warnings.add("area: expected targets aren't counted yet");
+        for (String p : spellcrafter.core.eval.BurstFilter.harmfulOnAllies(spell,
+                id -> catalog.get(id) == null ? null : catalog.get(id).harmful())) {
+            warnings.add(spellcrafter.core.eval.BurstFilter.harmfulOnAlliesWarning(p));
+        }
         // A rider changes only params that are there: one naming a param no payload sets does nothing.
         for (Rider r : spell.riders()) {
             Set<String> names = new LinkedHashSet<>(r.plus().keySet());
@@ -733,12 +848,47 @@ public final class Editor {
                 Rater.fx(spell.castTime())), ctx.reference(), expected);
         boolean optIn = placed.zone().startsWith("above 4");
         if (optIn) warnings.add("zone above 4: " + Readout.OPT_IN);
+        Readout.Pace pace = pace(best.damage(), spell, placed.zone());
+        if (pace != null && pace.over()) {
+            warnings.add("faster than the zone " + pace.zone() + " sword: "
+                    + (pace.sustained() == null ? "no cast time or cooldown" : tenths(pace.sustained()) + " damage a second")
+                    + " against " + tenths(pace.sword()) + ". Pace sets the cooldown to " + Milli.format(pace.paceMs()) + " s");
+        }
         // Movement and resources have no damage value per cast: the placement prices them by its own rule (SC-D016).
         if (best.kind() instanceof Placement.Movement || best.kind() instanceof Placement.Resource) {
-            return new Readout(true, List.of(), placed.value(), placed.value(), placed, optIn, warnings);
+            return new Readout(true, List.of(), placed.value(), placed.value(), placed, optIn, warnings, pace);
         }
         return new Readout(true, List.of(), best.value() == null ? null : Fixed.rounded(best.value(), 2),
-                expected == null ? null : Fixed.rounded(expected, 2), placed, optIn, warnings);
+                expected == null ? null : Fixed.rounded(expected, 2), placed, optIn, warnings, pace);
+    }
+
+    /**
+     * The pace rule (release-1.0.1.md 2) for a spell that deals damage to others, with every rider active: its damage a
+     * second at {@code max(cast time, cooldown)} against the zone's sword, and the cooldown that matches the sword.
+     * Null when the spell deals no damage.
+     */
+    private Readout.Pace pace(Rater.Damage d, Spell spell, String zone) {
+        if (d == null || !d.any()) return null;
+        long sword = Placement.swordDps(zone, ctx.reference());
+        long cycleMs = Math.max(spell.castTime(), spell.cooldown());
+        Long sustained = cycleMs > 0 ? d.rate(Rater.fx(cycleMs)) : null;
+        // The shortest cycle, in tenths of a second, at which it doesn't beat the sword: the rate falls as the cycle grows.
+        long lo = 1, hi = 6000;
+        if (d.rate(Rater.fx(hi * 100)) > sword) lo = hi;
+        while (lo < hi) {
+            long mid = (lo + hi) / 2;
+            if (d.rate(Rater.fx(mid * 100)) <= sword) hi = mid;
+            else lo = mid + 1;
+        }
+        long paceMs = Math.max(spell.castTime(), lo * 100);
+        boolean over = sustained == null || sustained > sword;
+        return new Readout.Pace(sustained == null ? null : Fixed.rounded(sustained, 1), Fixed.rounded(sword, 1),
+                zone.startsWith("above 4") ? "4" : zone, paceMs, over);
+    }
+
+    private static String tenths(long fixed) {
+        long t = Fixed.round(fixed, 1);
+        return (t / 10) + "." + Math.abs(t % 10);
     }
 
     /** The cast with only {@code active} riders, all of them in force; no gates or components (they don't change numbers). */
@@ -840,6 +990,40 @@ public final class Editor {
 
     static String overrides(String mod) {
         return "overrides/" + mod;
+    }
+
+    /** The library key of the server's overrides of {@code mod} (the {@link Write#where()} of an override save). */
+    public static String overridesOf(String mod) {
+        return overrides(mod);
+    }
+
+    /** The spell format that first has a burst's {@code allies}, {@code other_allies} and {@code only}. */
+    static final String BURST_ADDITIONS_VERSION = "1.1";
+
+    /**
+     * A spells pack says the format it needs: 1.1 once any of its spells uses a burst's allies, other_allies or only,
+     * and otherwise the version it already had. A later version is never lowered.
+     */
+    static Json.Obj stamped(Json.Obj pack) {
+        boolean uses = false;
+        for (Json j : arr(pack, "spells")) {
+            if (j instanceof Json.Obj s && s.get("delivery") instanceof Json.Obj d && d.get("burst") instanceof Json.Obj b) {
+                String a = b.get("affects") instanceof Json.Str x ? x.value() : null;
+                if ("allies".equals(a) || "other_allies".equals(a) || b.has("only")) uses = true;
+            }
+        }
+        String now = pack.get("format_version") instanceof Json.Str v ? v.value() : "1.0";
+        return uses && minor(now) < minor(BURST_ADDITIONS_VERSION) && now.startsWith("1.")
+                ? put(pack, "format_version", new Json.Str(BURST_ADDITIONS_VERSION)) : pack;
+    }
+
+    private static int minor(String version) {
+        int dot = version.indexOf('.');
+        try {
+            return dot < 0 ? 0 : Integer.parseInt(version.substring(dot + 1));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private Json.Obj emptyPack(String format, String mod) {

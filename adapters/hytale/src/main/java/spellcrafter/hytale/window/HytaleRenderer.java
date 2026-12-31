@@ -111,6 +111,7 @@ public final class HytaleRenderer {
             case COUNT -> "#Count";
             case LIST -> "#List";
             case HEADING -> "#Heading";
+            case TITLE -> "#WindowTitle";
             case META -> "#Meta";
             case ROWS -> "#Rows";
             case PREVIEW -> "#Preview";

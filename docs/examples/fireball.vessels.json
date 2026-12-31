@@ -1,0 +1,71 @@
+{
+ "format": "spellcrafter.vessels",
+ "format_version": "1.0",
+ "mod": {
+  "id": "YourName:YourMod"
+ },
+ "vessels": [
+  {
+   "id": "YourName:YourMod/scroll_fireball",
+   "kind": "scroll",
+   "spell": "YourName:YourMod/fireball",
+   "recipe": {
+    "bench": "Arcanebench",
+    "category": "Arcane_Misc",
+    "output": 3,
+    "inputs": [
+     {
+      "item": "hytale:Ingredient_Fabric_Scrap_Silk",
+      "count": 2
+     },
+     {
+      "item": "hytale:Ingredient_Fire_Essence",
+      "count": 3
+     },
+     {
+      "item": "hytale:Ingredient_Crystal_Red",
+      "count": 3
+     }
+    ]
+   },
+   "bindings": {
+    "hytale": {
+     "item": "YourMod_Scroll_Fireball"
+    }
+   }
+  },
+  {
+   "id": "YourName:YourMod/wand_fireball",
+   "kind": "wand",
+   "spell": "YourName:YourMod/fireball",
+   "recipe": {
+    "bench": "Arcanebench",
+    "category": "Arcane_Misc",
+    "output": 1,
+    "inputs": [
+     {
+      "item": "hytale:Ingredient_Stick",
+      "count": 2
+     },
+     {
+      "item": "hytale:Ingredient_Bar_Adamantite",
+      "count": 2
+     },
+     {
+      "item": "hytale:Ingredient_Fire_Essence",
+      "count": 8
+     },
+     {
+      "item": "hytale:Ingredient_Crystal_Red",
+      "count": 8
+     }
+    ]
+   },
+   "bindings": {
+    "hytale": {
+     "item": "YourMod_Wand_Fireball"
+    }
+   }
+  }
+ ]
+}

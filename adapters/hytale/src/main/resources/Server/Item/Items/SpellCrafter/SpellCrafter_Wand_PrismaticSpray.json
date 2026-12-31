@@ -1,0 +1,89 @@
+{
+  "TranslationProperties": {
+    "Name": "spellcrafter.items.SpellCrafter_Wand_PrismaticSpray.name",
+    "Description": "spellcrafter.items.SpellCrafter_Wand_PrismaticSpray.description"
+  },
+  "Categories": [
+    "Items.Weapons"
+  ],
+  "Icon": "Icons/ItemsGenerated/SpellCrafter_Wand_Yellow.png",
+  "IconProperties": {
+    "Scale": 0.3,
+    "Translation": [
+      -61,
+      -61
+    ],
+    "Rotation": [
+      50,
+      90,
+      0
+    ]
+  },
+  "Quality": "Uncommon",
+  "Model": "Items/Weapons/Staff/Wood.blockymodel",
+  "Texture": "Items/SpellCrafter/Wand_Yellow.png",
+  "PlayerAnimationsId": "Staff",
+  "MaxStack": 1,
+  "Interactions": {
+    "Secondary": {
+      "RequireNewClick": true,
+      "Interactions": [
+        {
+          "Type": "SpellCrafter_Cast_Begin",
+          "Next": {
+            "Type": "Simple",
+            "RunTime": 2,
+            "Next": {
+              "Type": "SpellCrafter_Cast_Complete",
+              "Next": {
+                "Type": "Simple",
+                "RunTime": 0.25,
+                "Effects": {
+                  "ItemAnimationId": "CastSummonCharged"
+                }
+              }
+            },
+            "Effects": {
+              "ItemAnimationId": "CastSummonCharging"
+            }
+          },
+          "Failed": {
+            "Type": "Simple"
+          }
+        }
+      ]
+    }
+  },
+  "ItemSoundSetId": "ISS_Weapons_Wood",
+  "Recipe": {
+    "Input": [
+      {
+        "ItemId": "Ingredient_Stick",
+        "Quantity": 2
+      },
+      {
+        "ItemId": "Ingredient_Bar_Adamantite",
+        "Quantity": 2
+      },
+      {
+        "ItemId": "Ingredient_Lightning_Essence",
+        "Quantity": 8
+      },
+      {
+        "ItemId": "Ingredient_Crystal_Yellow",
+        "Quantity": 8
+      }
+    ],
+    "OutputQuantity": 1,
+    "BenchRequirement": [
+      {
+        "Id": "Arcanebench",
+        "Type": "Crafting",
+        "Categories": [
+          "Arcane_Misc"
+        ]
+      }
+    ],
+    "TimeSeconds": 2
+  }
+}

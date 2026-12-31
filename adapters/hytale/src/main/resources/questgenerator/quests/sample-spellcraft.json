@@ -1,0 +1,244 @@
+{
+  "format": "questgenerator.quests",
+  "format_version": "1.1",
+  "kind": "quest",
+  "id": "sample-spellcraft",
+  "type": "side",
+  "title": "spellcrafter.quest.sample_spellcraft.title",
+  "summary": "spellcrafter.quest.sample_spellcraft.summary",
+  "zone": 1,
+  "showcase": {
+    "kind": "first",
+    "order": 2
+  },
+  "band": "errand",
+  "scope": {
+    "progress": "personal"
+  },
+  "availability": {
+    "start": "offer",
+    "repeat": "always"
+  },
+  "engines": [
+    "rewards",
+    "spells"
+  ],
+  "things": {
+    "creature": {
+      "kind": "npc"
+    }
+  },
+  "steps": [
+    {
+      "id": "bolt",
+      "journal": "spellcrafter.quest.sample_spellcraft.bolt",
+      "on_start": [
+        {
+          "do": "give",
+          "kit": "Hledjolf:SpellCrafter/spells-starter"
+        },
+        {
+          "do": "message",
+          "line": "spellcrafter.quest.sample_spellcraft.given"
+        }
+      ],
+      "objectives": [
+        {
+          "type": "cast",
+          "spell": "Hledjolf:SpellCrafter/flame_bolt_lesser",
+          "thing": "creature",
+          "count": 1,
+          "show": "spellcrafter.quest.sample_spellcraft.bolt.show",
+          "hint": "spellcrafter.quest.sample_spellcraft.bolt.hint"
+        }
+      ]
+    },
+    {
+      "id": "done",
+      "terminal": "complete",
+      "requires": {
+        "type": "step",
+        "step": "bolt",
+        "is": "complete"
+      },
+      "on_start": [
+        {
+          "do": "message",
+          "line": "spellcrafter.quest.sample_spellcraft.done"
+        }
+      ]
+    }
+  ],
+  "bindings": {
+    "hytale": {
+      "things": {
+        "creature": {
+          "match": [
+            {
+              "tag": "hytale:group=Prey"
+            },
+            {
+              "tag": "hytale:group=PreyBig"
+            },
+            {
+              "tag": "hytale:group=Critters"
+            },
+            {
+              "tag": "hytale:group=Vermin"
+            },
+            {
+              "tag": "hytale:group=Predators"
+            },
+            {
+              "tag": "hytale:group=PredatorsBig"
+            },
+            {
+              "tag": "hytale:group=Birds"
+            },
+            {
+              "tag": "hytale:group=Undead"
+            },
+            {
+              "tag": "hytale:group=Kweebec"
+            },
+            {
+              "tag": "hytale:group=Trork"
+            },
+            {
+              "tag": "hytale:group=Goblin"
+            },
+            {
+              "tag": "hytale:group=Feran"
+            },
+            {
+              "tag": "hytale:group=Outlander"
+            },
+            {
+              "tag": "hytale:group=Aquatic"
+            },
+            {
+              "tag": "hytale:group=Void"
+            },
+            {
+              "tag": "hytale:group=Scarak"
+            },
+            {
+              "npc": "Armadillo"
+            },
+            {
+              "npc": "Bat"
+            },
+            {
+              "npc": "Bat_Ice"
+            },
+            {
+              "npc": "Cactee"
+            },
+            {
+              "npc": "Crab"
+            },
+            {
+              "npc": "Cow_Undead"
+            },
+            {
+              "npc": "Ghoul"
+            },
+            {
+              "npc": "Golem_Crystal_Earth"
+            },
+            {
+              "npc": "Golem_Crystal_Flame"
+            },
+            {
+              "npc": "Golem_Crystal_Frost"
+            },
+            {
+              "npc": "Golem_Crystal_Sand"
+            },
+            {
+              "npc": "Golem_Crystal_Thunder"
+            },
+            {
+              "npc": "Golem_Firesteel"
+            },
+            {
+              "npc": "Hatworm"
+            },
+            {
+              "npc": "Hound_Bleached"
+            },
+            {
+              "npc": "Larva_Silk"
+            },
+            {
+              "npc": "Lizard_Sand"
+            },
+            {
+              "npc": "Lobster"
+            },
+            {
+              "npc": "Molerat"
+            },
+            {
+              "npc": "Mosshorn"
+            },
+            {
+              "npc": "Mosshorn_Plain"
+            },
+            {
+              "npc": "Pig_Undead"
+            },
+            {
+              "npc": "Risen_Gunner"
+            },
+            {
+              "npc": "Risen_Knight"
+            },
+            {
+              "npc": "Shadow_Knight"
+            },
+            {
+              "npc": "Slug_Magma"
+            },
+            {
+              "npc": "Snail_Frost"
+            },
+            {
+              "npc": "Snail_Magma"
+            },
+            {
+              "npc": "Snapdragon"
+            },
+            {
+              "npc": "Spirit_Ember"
+            },
+            {
+              "npc": "Spirit_Frost"
+            },
+            {
+              "npc": "Spirit_Root"
+            },
+            {
+              "npc": "Spirit_Thunder"
+            },
+            {
+              "npc": "Tortoise"
+            },
+            {
+              "npc": "Trillodon"
+            },
+            {
+              "npc": "Werewolf"
+            },
+            {
+              "npc": "Wraith"
+            },
+            {
+              "npc": "Wraith_Lantern"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

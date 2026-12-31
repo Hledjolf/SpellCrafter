@@ -41,6 +41,14 @@ public final class Milli {
         return parseScaled(text, 0, MAX_WHOLE, "not_whole");
     }
 
+    /** Text that isn't a number at all: only typed text can be, a JSON number never is. */
+    public static final String NOT_A_NUMBER = "not_a_number";
+
+    private static boolean digits(String s) {
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) < '0' || s.charAt(i) > '9') return false;
+        return !s.isEmpty();
+    }
+
     /** Parses {@code text} × 10^scale as an exact integer, within ±max. Works on the digits, never through floats. */
     static Parsed parseScaled(String text, int scale, long max, String fractionProblem) {
         boolean neg = text.startsWith("-");
@@ -53,6 +61,7 @@ public final class Milli {
             if (es.startsWith("+")) es = es.substring(1);
             boolean eneg = es.startsWith("-");
             if (eneg) es = es.substring(1);
+            if (!digits(es)) return new Parsed(0, NOT_A_NUMBER);
             if (es.length() > 4) return new Parsed(0, "out_of_range");
             exp = Integer.parseInt(es);
             if (eneg) exp = -exp;
@@ -62,6 +71,7 @@ public final class Milli {
         String intDigits = dot < 0 ? t : t.substring(0, dot);
         String fracDigits = dot < 0 ? "" : t.substring(dot + 1);
         String digits = intDigits + fracDigits;
+        if (!digits(digits)) return new Parsed(0, NOT_A_NUMBER);
         // value = digits × 10^(exp − fracDigits.length); scaled = digits × 10^(exp − frac + scale)
         int shift = exp - fracDigits.length() + scale;
         // Drop trailing zeros while the shift is negative (they aren't real decimals).

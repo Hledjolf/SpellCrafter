@@ -1,0 +1,89 @@
+{
+  "TranslationProperties": {
+    "Name": "spellcrafter.items.SpellCrafter_Wand_FlameBoltLesser.name",
+    "Description": "spellcrafter.items.SpellCrafter_Wand_FlameBoltLesser.description"
+  },
+  "Categories": [
+    "Items.Weapons"
+  ],
+  "Icon": "Icons/ItemsGenerated/SpellCrafter_Wand_Red.png",
+  "IconProperties": {
+    "Scale": 0.3,
+    "Translation": [
+      -61,
+      -61
+    ],
+    "Rotation": [
+      50,
+      90,
+      0
+    ]
+  },
+  "Quality": "Uncommon",
+  "Model": "Items/Weapons/Staff/Wood.blockymodel",
+  "Texture": "Items/SpellCrafter/Wand_Red.png",
+  "PlayerAnimationsId": "Staff",
+  "MaxStack": 1,
+  "Interactions": {
+    "Secondary": {
+      "RequireNewClick": true,
+      "Interactions": [
+        {
+          "Type": "SpellCrafter_Cast_Begin",
+          "Next": {
+            "Type": "Simple",
+            "RunTime": 1,
+            "Next": {
+              "Type": "SpellCrafter_Cast_Complete",
+              "Next": {
+                "Type": "Simple",
+                "RunTime": 0.25,
+                "Effects": {
+                  "ItemAnimationId": "CastSummonCharged"
+                }
+              }
+            },
+            "Effects": {
+              "ItemAnimationId": "CastSummonCharging"
+            }
+          },
+          "Failed": {
+            "Type": "Simple"
+          }
+        }
+      ]
+    }
+  },
+  "ItemSoundSetId": "ISS_Weapons_Wood",
+  "Recipe": {
+    "Input": [
+      {
+        "ItemId": "Ingredient_Stick",
+        "Quantity": 2
+      },
+      {
+        "ItemId": "Ingredient_Bar_Copper",
+        "Quantity": 2
+      },
+      {
+        "ItemId": "Ingredient_Fire_Essence",
+        "Quantity": 2
+      },
+      {
+        "ItemId": "Ingredient_Crystal_Red",
+        "Quantity": 2
+      }
+    ],
+    "OutputQuantity": 1,
+    "BenchRequirement": [
+      {
+        "Id": "Arcanebench",
+        "Type": "Crafting",
+        "Categories": [
+          "Arcane_Misc"
+        ]
+      }
+    ],
+    "TimeSeconds": 2
+  }
+}

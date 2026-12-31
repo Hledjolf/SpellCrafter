@@ -1,0 +1,86 @@
+{
+ "format": "spellcrafter.spells",
+ "format_version": "1.0",
+ "mod": {
+  "id": "YourName:YourMod",
+  "name": "Your Mod",
+  "version": "1.0.0"
+ },
+ "spells": [
+  {
+   "id": "YourName:YourMod/fireball",
+   "name": "Fireball",
+   "origin": {
+    "kind": "native"
+   },
+   "categories": [
+    "spellcrafter:fire",
+    "spellcrafter:evocation"
+   ],
+   "delivery": {
+    "kind": "projectile",
+    "params": {
+     "range": 24,
+     "speed": 25,
+     "burst.radius": 2
+    },
+    "burst": {
+     "affects": "others"
+    }
+   },
+   "cast": {
+    "time": 2.0,
+    "cooldown": 8.0
+   },
+   "payloads": [
+    {
+     "id": "blast",
+     "provider": "BuffEffects",
+     "op": "apply",
+     "effect": "Hledjolf:SpellCrafter/flame_bolt",
+     "params": {
+      "strength": 0.6
+     },
+     "target": "target",
+     "tags": [
+      "blast"
+     ]
+    },
+    {
+     "id": "burning",
+     "provider": "BuffEffects",
+     "op": "apply",
+     "effect": "hytale:Burn",
+     "target": "area"
+    }
+   ],
+   "riders": [
+    {
+     "id": "storm",
+     "when": {
+      "type": "weather",
+      "category": [
+       "core:storm"
+      ]
+     },
+     "bonus_pct": {
+      "strength": 25
+     },
+     "only_tags": [
+      "blast"
+     ]
+    }
+   ],
+   "cost": {
+    "mana": 22
+   },
+   "provenance": {
+    "author": "YourName",
+    "created": "2026-12-01",
+    "made_from": [
+     "template:bolt"
+    ]
+   }
+  }
+ ]
+}

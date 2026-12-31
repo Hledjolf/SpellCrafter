@@ -1,5 +1,5 @@
-// A text field in the editor or the Test tab, with a Pick button for fields that take a game asset (the
-// model hides it otherwise). No fixed height: the row grows with a wrapped label or hint, as the game's own field rows do.
+// A text field in the editor or the Test tab, with a button for fields that take a game asset (Pick) or that have
+// one action (Pace, on the Cooldown row); the model hides it otherwise. No fixed height: the row grows with a wrapped label or hint, as the game's own field rows do.
 $C = "../Common.ui";
 
 Group {
@@ -20,10 +20,17 @@ Group {
       FlexWeight: 1;
     }
 
-    $C.@SmallSecondaryTextButton #Pick {
-      @Text = "Pick";
-      @Anchor = (Width: 64, Top: 4, Left: 4);
-      Padding: (Horizontal: 0);
+    // A plain Button with a Label, as the footer's: the model sets its text ("Pick", or "Pace" on the Cooldown row).
+    Button #Pick {
+      Anchor: (Width: 64, Height: 32, Top: 4, Left: 4);
+      LayoutMode: Top;
+      Padding: (Horizontal: 4, Vertical: 6);
+      Style: (...$C.@SecondaryButtonStyle);
+
+      Label #Label {
+        Text: "Pick";
+        Style: (...$C.@SmallSecondaryButtonLabelStyle, Wrap: false);
+      }
     }
   }
 

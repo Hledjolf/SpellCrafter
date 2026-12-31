@@ -111,8 +111,11 @@ public final class Placement {
             fight = Fixed.rounded(Gta.fightGrade(mul(r.referenceCasts(), rc), 1, ref), 2);
             by = RESOURCE;
         } else if (value != null && value > 0) {
+            // Placement uses the expected value (spell-format 7b): a lucky Prismatic Spray is graded like its best
+            // ray, but placed by its expected roll.
+            long placed = expectedValue != null && expectedValue > 0 ? Fixed.rounded(expectedValue, 2) : value;
             casts = Gta.castsInFight(ref, cost, in.cooldownS(), in.castS());
-            fight = Fixed.rounded(Gta.fightGrade(value, casts, ref), 2);
+            fight = Fixed.rounded(Gta.fightGrade(placed, casts, ref), 2);
             by = casts >= 3 ? PER_CAST : FIGHT;
         } else {
             fight = in.value() == null ? null : 0L;
@@ -130,6 +133,21 @@ public final class Placement {
         Long placing = by.equals(PER_CAST) ? grade : fight;
         String zone = placing == null ? CLIFF : zone(placing);
         return new Placed(value, grade, cost, mana, casts, fight, by, zone);
+    }
+
+    /**
+     * The sword a damage spell is paced to (release-1.0.1.md 2): the reference enemy swung down in the fight
+     * ({@code ref.hit()}, 12.67 a second in zone 1, GTA-D008), times 1.25 per weapon grade of the zone's median family:
+     * start -2.2, 1 at 0, 2-3 at +1, 4 (and above) at +2. So 7.8, 12.7, 15.8 and 19.8 a second.
+     */
+    public static long swordDps(String zone, Gta.Reference ref) {
+        long grade = switch (zone) {
+            case "start" -> -Fixed.dec(22, 1);
+            case "1" -> 0L;
+            case "2-3" -> ONE;
+            default -> Fixed.of(2);
+        };
+        return mul(ref.hit(), Fixed.pow(Fixed.dec(125, 2), grade));
     }
 
     /** The zone bands on a placement grade (release-1.0.md section 5). */

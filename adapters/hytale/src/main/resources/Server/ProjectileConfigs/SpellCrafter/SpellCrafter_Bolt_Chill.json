@@ -1,0 +1,36 @@
+{
+  "Model": "Ice_Bolt",
+  "LaunchForce": 30,
+  "Physics": {
+    "Type": "Standard",
+    "Gravity": 0,
+    "TerminalVelocityAir": 50,
+    "TerminalVelocityWater": 15,
+    "RotationMode": "VelocityDamped",
+    "Bounciness": 0.0,
+    "SticksVertically": true
+  },
+  "Interactions": {
+    "ProjectileHit": {
+      "Cooldown": {
+        "Cooldown": 0
+      },
+      "Interactions": [
+        {
+          "Type": "SpellCrafter_Bolt_Hit"
+        }
+      ]
+    },
+    "ProjectileMiss": {
+      "Cooldown": {
+        "Cooldown": 0
+      },
+      "Interactions": [
+        {
+          "Type": "SpellCrafter_Bolt_Miss"
+        }
+      ]
+    }
+  },
+  "LaunchWorldSoundEventId": "SFX_Staff_Ice_Shoot"
+}

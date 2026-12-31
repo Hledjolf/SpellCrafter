@@ -17,7 +17,7 @@ import java.util.Map;
 public final class ViewOps {
     /** The parts of the window. {@link #TAB} is indexed by the tab's ordinal. */
     public enum Part {
-        TAB, SEARCH, FILTER, COUNT, LIST, HEADING, META, ROWS, PREVIEW, PREVIEW_NOTE, STATUS, FOOTER
+        TAB, SEARCH, FILTER, COUNT, LIST, HEADING, META, ROWS, PREVIEW, PREVIEW_NOTE, STATUS, FOOTER, TITLE
     }
 
     /** Elements inside a row, a list entry or the footer. */

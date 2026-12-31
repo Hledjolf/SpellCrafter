@@ -47,7 +47,14 @@ public final class WindowModel {
     public enum Tab { SPELLS, EDITOR, TRY }
 
     /** What the window asks the game for, after an event. */
-    public sealed interface Request permits GiveScroll, CastOnDummy {
+    public sealed interface Request permits GiveScroll, CastOnDummy, Removed {
+    }
+
+    /**
+     * A spell deleted ({@code kind} "delete") or an override removed ("unoverride"), for the server's log; its files
+     * are in {@link #takeWrites()} (release-1.0.2.md 2d).
+     */
+    public record Removed(String kind, String spellId) implements Request {
     }
 
     /** Give the viewer a scroll of this (saved) spell. */
@@ -91,6 +98,15 @@ public final class WindowModel {
     private long rollSeed = 12345;
     private final List<Editor.Write> writes = new ArrayList<>();
     private final List<Request> requests = new ArrayList<>();
+    /**
+     * An open or new held while the draft has unsaved changes ("open:<id>", "new:<template>"): the Spells tab asks
+     * "Save it first?" with Save, Discard and Cancel (release-1.0.2.md 2c).
+     */
+    private String pending;
+    /** A Delete or Remove override pressed once ("delete:<id>", "unoverride:<id>"): the second press does it. */
+    private String removeArmed;
+    /** The id a new spell's Save found taken: a second Save replaces that spell. */
+    private String replaceArmed;
 
     public WindowModel(Editor.Context ctx, Map<String, Editor.ModFiles> library, Map<String, String> statBlockLang) {
         this.ctx = ctx;
@@ -172,6 +188,7 @@ public final class WindowModel {
             case TRY -> drawTry(v);
         }
         v.text(Ref.of(Part.STATUS), status);
+        v.text(Ref.of(Part.TITLE), title());
         shownShape = shape(v);
         return v;
     }
@@ -191,7 +208,7 @@ public final class WindowModel {
                 // value: that would reset the box being typed in.
                 if (op instanceof ViewOps.Set s && s.ref().child() == Child.NONE && s.prop() == Prop.TEXT
                         && (s.ref().part() == Part.ROWS || s.ref().part() == Part.PREVIEW || s.ref().part() == Part.PREVIEW_NOTE
-                            || s.ref().part() == Part.HEADING || s.ref().part() == Part.STATUS)) {
+                            || s.ref().part() == Part.HEADING || s.ref().part() == Part.STATUS || s.ref().part() == Part.TITLE)) {
                     v.set(s.ref(), s.prop(), s.value());
                 }
             }
@@ -230,24 +247,70 @@ public final class WindowModel {
             v.bind(Ref.footer(bs[f++]), Trigger.ACTIVATE, "new", Map.of("template", "template:" + t), Map.of());
         }
         for (; f < 6; f++) if (f < bs.length) v.visible(Ref.footer(bs[f]), false);
-        v.visible(Ref.footer(Child.B6), false);
+        // Delete for your own spells, Remove override for an override; each takes a second click (2d).
+        String kind = s == null ? null : s.id().startsWith(Editor.DEFAULT_MOD + "/") ? "delete" : overrideOf(s.id()) != null ? "unoverride" : null;
+        if (kind != null) {
+            boolean armed = (kind + ":" + s.id()).equals(removeArmed);
+            v.text(Ref.footer(Child.B6), kind.equals("delete") ? (armed ? "Click again to delete" : "Delete")
+                    : (armed ? "Click again to remove" : "Remove override"));
+            v.bind(Ref.footer(Child.B6), Trigger.ACTIVATE, "remove", Map.of("name", kind, "id", s.id()), Map.of());
+        } else {
+            v.visible(Ref.footer(Child.B6), false);
+        }
+    }
+
+    /** The window's title: the open draft, and whether it has unsaved changes (release-1.0.2.md 2c). */
+    private String title() {
+        if (editor.draft() == null) return "SpellCrafter";
+        return "Editing: " + draftName() + (editor.unsaved() ? " (unsaved)" : "");
     }
 
     private void drawSpellList(ViewOps v) {
         int row = 0;
+        // The open draft at the top, with Save and Discard; or, while an open is held, the question (2c).
+        if (editor.draft() != null) {
+            v.append(Part.LIST, RowKind.LIST_HEADING);
+            v.text(Ref.list(row++, Child.NONE), pending != null ? "Save " + draftName() + " first?"
+                    : "Open: " + draftName() + (editor.unsaved() ? " (unsaved)" : ""));
+            List<String[]> buttons = new ArrayList<>();
+            if (pending == null) buttons.add(new String[] {"edit", "Back to " + draftName()});
+            if (editor.unsaved()) {
+                buttons.add(new String[] {"save", "Save"});
+                buttons.add(new String[] {"discard", "Discard changes"});
+            }
+            if (pending != null) buttons.add(new String[] {"cancel", "Cancel"});
+            for (String[] b : buttons) {
+                v.append(Part.LIST, RowKind.LIST_ROW);
+                v.text(Ref.list(row, Child.BUTTON), b[1]);
+                v.bind(Ref.list(row++, Child.BUTTON), Trigger.ACTIVATE, "draft", Map.of("name", b[0]), Map.of());
+            }
+        }
+        String editing = editor.draft() == null ? null : editor.draft().id();
         String q = search.trim().toLowerCase(java.util.Locale.ROOT);
-        for (Map.Entry<String, Editor.ModFiles> m : editor.library().entrySet()) {
+        // The player's own spells (the default mod) first, so a saved draft is found without scrolling past every
+        // loaded pack (the playtest of 2026-11-08: "Can't get back to Fire Rain").
+        List<Map.Entry<String, Editor.ModFiles>> mods = new ArrayList<>(editor.library().entrySet());
+        mods.sort((a, b) -> Boolean.compare(!a.getKey().equals(Editor.DEFAULT_MOD), !b.getKey().equals(Editor.DEFAULT_MOD)));
+        java.util.Set<String> listed = new java.util.HashSet<>();
+        // A mod's own spells before any override file, so an override shows in its spell's place, under its mod (the
+        // playtest of 2026-12-03: the renamed spell's old button was still there).
+        mods.sort((a, b) -> Boolean.compare(a.getKey().startsWith("overrides/"), b.getKey().startsWith("overrides/")));
+        for (Map.Entry<String, Editor.ModFiles> m : mods) {
             List<Spell> spells = spellsOf(m.getValue());
             boolean heading = false;
-            for (Spell s : spells) {
+            for (Spell own : spells) {
+                if (!listed.add(own.id())) continue;
+                Spell over = overrideOf(own.id());
+                Spell s = over == null ? own : over;
                 if (!q.isEmpty() && !s.name().toLowerCase(java.util.Locale.ROOT).contains(q)) continue;
                 if (!heading) {
                     v.append(Part.LIST, RowKind.LIST_HEADING);
-                    v.text(Ref.list(row++, Child.NONE), m.getKey());
+                    v.text(Ref.list(row++, Child.NONE), m.getKey().equals(Editor.DEFAULT_MOD) ? "Your spells (default)" : m.getKey());
                     heading = true;
                 }
                 v.append(Part.LIST, RowKind.LIST_ROW);
-                v.text(Ref.list(row, Child.BUTTON), (s.id().equals(selectedSpell) ? "> " : "") + s.name());
+                v.text(Ref.list(row, Child.BUTTON), (s.id().equals(selectedSpell) ? "> " : "") + s.name()
+                        + (over == null ? "" : " (override)") + (s.id().equals(editing) ? " (editing)" : ""));
                 v.bind(Ref.list(row++, Child.BUTTON), Trigger.ACTIVATE, "select", Map.of("id", s.id()), Map.of());
             }
         }
@@ -266,7 +329,7 @@ public final class WindowModel {
         Spell s = parse(d.spell());
         if (picking != null) drawPicker(v);
         else drawEffectTabs(v);
-        v.text(Ref.of(Part.HEADING), str(d.spell(), "name") + (d.saved() ? "" : " *"));
+        v.text(Ref.of(Part.HEADING), str(d.spell(), "name") + (editor.unsaved() ? " (unsaved)" : ""));
         v.text(Ref.of(Part.META), d.id() + (d.template() == null ? "" : " · from " + d.template()));
         if (s != null) {
             List<String> block = StatBlock.lines(s, catalog, null, school(s), lang);
@@ -278,18 +341,27 @@ public final class WindowModel {
         r = section(v, r, "Spell");
         r = text(v, r, "Name", str(d.spell(), "name"), "", "name");
         Json.Obj cast = (Json.Obj) d.spell().get("cast");
-        r = text(v, r, "Cast time (s)", num(cast.get("time")), "", "cast.time");
-        r = text(v, r, "Cooldown (s)", num(cast.get("cooldown")), "", "cast.cooldown");
+        r = text(v, r, "Cast time (s)", num(cast.get("time")), castTimeNote(d.id()), "cast.time");
+        Readout.Pace pace = editor.readout() == null ? null : editor.readout().pace();
+        r = text(v, r, "Cooldown (s)", num(cast.get("cooldown")),
+                pace == null ? "" : "the zone " + pace.zone() + " sword's pace: " + Milli.format(pace.paceMs()) + " s", "cast.cooldown");
+        if (pace != null) {
+            // "Pace to the sword" (release-1.0.1.md 2): the row's own button sets the cooldown that matches the sword.
+            v.visible(Ref.row(r - 1, Child.PICK), true);
+            v.text(Ref.row(r - 1, Child.PICK), "Pace");
+            v.bind(Ref.row(r - 1, Child.PICK), Trigger.ACTIVATE, "button", Map.of("name", "pace"), Map.of());
+        }
         Json.Obj del = (Json.Obj) d.spell().get("delivery");
         String kind = str(del, "kind");
         Json.Obj dps = del.get("params") instanceof Json.Obj o ? o : JsonWriter.obj();
         if (dps.has("range")) r = text(v, r, "Range (blocks)", num(dps.get("range")), "", "delivery.range");
         if (!"area".equals(kind)) {
             r = text(v, r, "Burst radius (blocks)", dps.has("burst.radius") ? num(dps.get("burst.radius")) : "",
-                    "empty: no burst", "burst.radius");
+                    Readout.BURST_HINT, "burst.radius");
             if (del.get("burst") instanceof Json.Obj b) {
-                r = choice(v, r, "Burst affects", str(b, "affects"), List.of(new Entry("everyone but you", "others"),
-                        new Entry("everyone, you too", "all"), new Entry("enemies only", "enemies")), "burst.affects");
+                r = choice(v, r, "Catches", str(b, "affects"), List.of(new Entry("Everyone but you", "others"),
+                        new Entry("Everyone", "all"), new Entry("Enemies", "enemies"), new Entry("Allies and you", "allies"),
+                        new Entry("Allies, not you", "other_allies")), "burst.affects");
             }
         }
         for (String k : List.of("wand", "scroll", "potion")) {
@@ -345,19 +417,49 @@ public final class WindowModel {
         v.append(Part.LIST, RowKind.LIST_ROW);
         v.text(Ref.list(row, Child.BUTTON), "Cancel");
         v.bind(Ref.list(row++, Child.BUTTON), Trigger.ACTIVATE, "pickCancel", Map.of(), Map.of());
-        int shown = 0;
-        for (Map.Entry<String, List<Effect>> m : byMod.entrySet()) {
-            v.append(Part.LIST, RowKind.LIST_HEADING);
-            v.text(Ref.list(row++, Child.NONE), m.getKey());
-            for (Effect e : m.getValue()) {
-                if (shown++ >= 120) break;
-                v.append(Part.LIST, RowKind.LIST_ROW);
-                v.text(Ref.list(row, Child.BUTTON), effectName(e.id()) + (e.described() ? "" : " (no parts)"));
-                v.bind(Ref.list(row++, Child.BUTTON), Trigger.ACTIVATE, "picked", Map.of("value", e.id()), Map.of());
+        // Effects with something to set first; the fixed ones after a divider (release-1.0.2.md 2a). Each part has its
+        // own limit: the game's own effects alone are more than 250, all settable, and one limit for both hid the fixed
+        // part entirely (the playtest of 2026-12-06).
+        int shown = 0, total = 0;
+        for (boolean settable : new boolean[] {true, false}) {
+            int cap = settable ? PICKER_SETTABLE : PICKER_FIXED, inPart = 0, more = 0;
+            boolean divided = settable;
+            for (Map.Entry<String, List<Effect>> m : byMod.entrySet()) {
+                boolean headed = false;
+                for (Effect e : m.getValue()) {
+                    if (e.settable() != settable) continue;
+                    total++;
+                    if (inPart >= cap) {
+                        more++;
+                        continue;
+                    }
+                    if (!divided) {
+                        v.append(Part.LIST, RowKind.LIST_HEADING);
+                        v.text(Ref.list(row++, Child.NONE), "Fixed: nothing to set");
+                        divided = true;
+                    }
+                    if (!headed) {
+                        v.append(Part.LIST, RowKind.LIST_HEADING);
+                        v.text(Ref.list(row++, Child.NONE), m.getKey());
+                        headed = true;
+                    }
+                    inPart++;
+                    shown++;
+                    v.append(Part.LIST, RowKind.LIST_ROW);
+                    v.text(Ref.list(row, Child.BUTTON), effectName(e.id()) + (settable ? "" : " (fixed)") + (e.described() ? "" : " (no parts)"));
+                    v.bind(Ref.list(row++, Child.BUTTON), Trigger.ACTIVATE, "picked", Map.of("value", e.id()), Map.of());
+                }
+            }
+            if (more > 0) {
+                v.append(Part.LIST, RowKind.LIST_HEADING);
+                v.text(Ref.list(row++, Child.NONE), more + " more: type in the search box to find them");
             }
         }
-        v.text(Ref.of(Part.COUNT), shown + " effects");
+        v.text(Ref.of(Part.COUNT), shown == total ? shown + " effects" : shown + " of " + total + " effects");
     }
+
+    /** How many effects the picker lists at most, with something to set and fixed (the rest are found by search). */
+    static final int PICKER_SETTABLE = 100, PICKER_FIXED = 40;
 
     private int effectControls(ViewOps v, int r, Json.Obj p, String kind, boolean burst) {
         String id = str(p, "id");
@@ -371,7 +473,7 @@ public final class WindowModel {
         Json.Obj params = p.get("params") instanceof Json.Obj o ? o : JsonWriter.obj();
         if (e != null) {
             for (Map.Entry<String, Effect.Bound> b : e.callerMaySet().entrySet()) {
-                String hint = "(" + (b.getValue().min() == null ? "" : Milli.format(b.getValue().min())) + " – "
+                String hint = "(" + (b.getValue().min() == null ? "" : Milli.format(b.getValue().min())) + " to "
                         + (b.getValue().max() == null ? "" : Milli.format(b.getValue().max())) + ")";
                 String cur = params.has(b.getKey()) ? num(params.get(b.getKey())) : "";
                 r = text(v, r, capital(b.getKey()), cur, hint, id + "." + b.getKey());
@@ -393,7 +495,7 @@ public final class WindowModel {
         List<Entry> hits = new ArrayList<>(List.of(new Entry("the target", "target"), new Entry("you", "caster")));
         if (burst) hits.add(new Entry("everyone in the burst", "area"));
         r = choice(v, r, "Hits", Targeting.target(p, kind), hits, id + ".target");
-        r = text(v, r, "Chance (%)", p.has("chance") ? num(p.get("chance")) : "100", "1 – 100", id + ".chance");
+        r = text(v, r, "Chance (%)", p.has("chance") ? num(p.get("chance")) : "100", "1 to 100", id + ".chance");
         r = text(v, r, "Pick group", str(p, "pick") == null ? "" : str(p, "pick"), "empty: always applies", id + ".pick");
         if (str(p, "pick") != null) r = text(v, r, "Weight", p.has("weight") ? num(p.get("weight")) : "1", "from 1", id + ".weight");
         for (String g : GREYED_EFFECT) r = greyed(v, r, g);
@@ -453,6 +555,7 @@ public final class WindowModel {
     public ViewOps onEvent(String action, Map<String, Object> data) {
         if (action == null) return new ViewOps();
         status = "";
+        if (!"remove".equals(action)) removeArmed = null;
         switch (action) {
             case "tab" -> {
                 tab = Tab.valueOf(s(data.get("tab")));
@@ -464,16 +567,18 @@ public final class WindowModel {
                 return new ViewOps();
             }
             case "select" -> selectedSpell = s(data.get("id"));
-            case "open" -> {
-                if (ok(cmd("open", "spell", new Json.Str(s(data.get("id")))))) {
-                    tab = Tab.EDITOR;
-                    selectFirstEffect();
-                }
-            }
-            case "new" -> {
-                if (ok(cmd("new", "template", new Json.Str(s(data.get("template")))))) {
-                    tab = Tab.EDITOR;
-                    selectFirstEffect();
+            case "open" -> go("open:" + s(data.get("id")));
+            case "new" -> go("new:" + s(data.get("template")));
+            case "draft" -> draftRow(s(data.get("name")));
+            case "remove" -> {
+                String what = s(data.get("name")) + ":" + s(data.get("id"));
+                if (!what.equals(removeArmed)) {
+                    removeArmed = what;
+                    status = "Click again to " + (what.startsWith("delete:") ? "delete" : "remove the override of") + " "
+                            + spellName(s(data.get("id"))) + ".";
+                } else {
+                    removeArmed = null;
+                    remove(s(data.get("name")), s(data.get("id")));
                 }
             }
             case "effect" -> {
@@ -519,6 +624,84 @@ public final class WindowModel {
         return v;
     }
 
+    /**
+     * Opens a spell or starts one ("open:<id>", "new:<template>"). While the draft has unsaved changes it's held, and
+     * the Spells tab asks first, so they aren't lost without a word (the playtests of 2026-11-08 and 2026-12-04).
+     */
+    private void go(String what) {
+        if (editor.unsaved()) {
+            pending = what;
+            tab = Tab.SPELLS;
+            status = "Save " + draftName() + " first? Choose at the top of the list.";
+            return;
+        }
+        pending = null;
+        String arg = what.substring(what.indexOf(':') + 1);
+        boolean open = what.startsWith("open:");
+        if (ok(open ? cmd("open", "spell", new Json.Str(arg)) : cmd("new", "template", new Json.Str(arg)))) {
+            tab = Tab.EDITOR;
+            selectFirstEffect();
+        }
+    }
+
+    /** The open draft's row on the Spells tab: back to it, Save, Discard, and for a held open, Cancel. */
+    private void draftRow(String name) {
+        switch (name) {
+            case "edit" -> tab = Tab.EDITOR;
+            case "save" -> {
+                button("save");
+                if (pending != null && !editor.unsaved()) {
+                    String saved = status;
+                    go(pending);
+                    if (status.isEmpty()) status = saved;
+                }
+            }
+            case "discard" -> {
+                editor.discard();
+                selectFirstEffect();
+                if (pending != null) go(pending);
+                else status = "Changes to " + draftName() + " discarded.";
+            }
+            case "cancel" -> pending = null;
+            default -> { }
+        }
+    }
+
+    /**
+     * Deletes one of your spells ({@code kind} "delete") or removes an override ("unoverride") at once, as {@code /spell
+     * delete} and {@code /spell unoverride} do; the window's button asks for a second click first. The status says what
+     * happened. Returns whether it did.
+     */
+    public boolean remove(String kind, String spellId) {
+        String name = spellName(spellId);
+        Editor.Outcome o = editor.run(JsonWriter.obj("cmd", new Json.Str(kind), "spell", new Json.Str(spellId)));
+        if (o instanceof Editor.Refused r) {
+            status = r.message();
+            return false;
+        }
+        writes.addAll(((Editor.Ok) o).writes());
+        requests.add(new Removed(kind, spellId));
+        if (kind.equals("delete")) {
+            if (spellId.equals(selectedSpell)) selectedSpell = null;
+            if (editor.draft() == null) tab = Tab.SPELLS;
+            status = "Deleted " + name + ". Its scrolls and wands no longer cast.";
+        } else {
+            status = "Removed the override of " + name + ": the mod's own spell is back.";
+        }
+        if (editor.draft() != null) selectFirstEffect();
+        return true;
+    }
+
+    /** A spell's name as the list shows it (an override's, while there is one), or its id. */
+    private String spellName(String id) {
+        Spell s = id == null ? null : librarySpell(id);
+        return s == null ? String.valueOf(id) : s.name();
+    }
+
+    private String draftName() {
+        return editor.draft() == null ? "" : str(editor.draft().spell(), "name");
+    }
+
     private void picked(String effect) {
         String target = picking;
         picking = null;
@@ -542,12 +725,17 @@ public final class WindowModel {
         } else if (name.equals("burst.radius")) {
             Json n = number(v);
             if (v.isEmpty()) ok(JsonWriter.obj("cmd", new Json.Str("set_burst")));
-            else if (n != null) ok(JsonWriter.obj("cmd", new Json.Str("set_burst"), "radius", n, "affects", new Json.Str(affects())));
+            // Unnamed, the editor keeps what the burst catches, or starts a new one on the template's default.
+            else if (n != null) ok(JsonWriter.obj("cmd", new Json.Str("set_burst"), "radius", n));
             else status = "Burst radius: a number of blocks.";
         } else if (name.equals("burst.affects")) {
             Json.Obj del = (Json.Obj) editor.draft().spell().get("delivery");
             Json.Obj ps = (Json.Obj) del.get("params");
-            ok(JsonWriter.obj("cmd", new Json.Str("set_burst"), "radius", ps.get("burst.radius"), "affects", new Json.Str(v)));
+            if (ok(JsonWriter.obj("cmd", new Json.Str("set_burst"), "radius", ps.get("burst.radius"), "affects", new Json.Str(v)))
+                    && editor.readout() != null) {
+                // Picking allies with a harmful effect warns where the player is looking, not only at the readout's foot.
+                for (String w : editor.readout().warnings()) if (w.startsWith("harmful_on_allies")) status = "Warning: " + w;
+            }
         } else if (name.startsWith("vessel.")) {
             List<String> kinds = new ArrayList<>(editor.draft().vessels());
             String k = name.substring(7);
@@ -587,12 +775,25 @@ public final class WindowModel {
         switch (name) {
             case "save" -> {
                 Editor.Outcome o = editor.run(JsonWriter.obj("cmd", new Json.Str("save")));
+                String id = editor.draft() == null ? null : editor.draft().id();
+                boolean again = id != null && id.equals(replaceArmed);
+                replaceArmed = null;
+                if (o instanceof Editor.Refused r && r.code().equals("confirm_replace") && !editor.draft().saved() && !again) {
+                    // Another spell has this one's id: a new spell doesn't take its place without a word.
+                    replaceArmed = id;
+                    status = "There's already a spell saved as " + id + ". Rename this one, or press Save again to replace it.";
+                    return;
+                }
                 if (o instanceof Editor.Refused r && r.code().equals("confirm_replace")) {
                     o = editor.run(JsonWriter.obj("cmd", new Json.Str("save"), "confirm", new Json.Bool(true)));
                 }
                 if (o instanceof Editor.Ok ok) {
                     writes.addAll(ok.writes());
-                    status = "Saved " + ok.draft().id() + " to the default pack.";
+                    String where = ok.writes().isEmpty() ? Editor.DEFAULT_MOD : ok.writes().get(0).where();
+                    status = where.startsWith("overrides/")
+                            ? "Saved as an override of " + where.substring("overrides/".length())
+                                    + ": it replaces their spell on this server."
+                            : "Saved " + ok.draft().id() + " to the default pack.";
                 } else {
                     status = ((Editor.Refused) o).message();
                 }
@@ -609,6 +810,14 @@ public final class WindowModel {
                 if (selectedEffect != null && ok(cmd("remove_effect", "id", new Json.Str(selectedEffect)))) selectFirstEffect();
             }
             case "aim" -> aim();
+            case "pace" -> {
+                Readout.Pace p = editor.readout() == null ? null : editor.readout().pace();
+                if (p == null) {
+                    status = "This spell deals no damage, so there's no sword to pace it to.";
+                } else if (ok(set("cast.cooldown", p.paceMs()))) {
+                    status = "Cooldown " + Milli.format(p.paceMs()) + " s: the zone " + p.zone() + " sword's pace.";
+                }
+            }
             case "roll" -> roll();
             case "reseed" -> {
                 rollSeed = (rollSeed * 1103515245L + 12345L) & 0x7FFFFFFFL;
@@ -669,6 +878,11 @@ public final class WindowModel {
         long mid = lo + (hi - lo) / step / 2 * step;
         ok(set(selectedEffect + ".strength", mid));
         status = "Zone " + aimZone + " holds strengths " + Milli.format(lo) + " to " + Milli.format(hi) + ": set to " + Milli.format(mid) + ".";
+        // Never faster than the zone's sword (release-1.0.1.md 2): a stronger hit gets the cooldown it needs.
+        Readout.Pace pace = editor.readout() == null ? null : editor.readout().pace();
+        if (pace != null && pace.over() && ok(set("cast.cooldown", pace.paceMs()))) {
+            status += " Cooldown " + Milli.format(pace.paceMs()) + " s, the zone " + pace.zone() + " sword's pace.";
+        }
     }
 
     /** "Roll it": the draft's chances and picks for ten creatures in its burst, from the seed. */
@@ -741,6 +955,12 @@ public final class WindowModel {
             out.add("Grade " + text(j.get("grade")) + " · fight grade " + text(j.get("fight_grade")) + " · zone "
                     + text(j.get("zone")) + " · " + text(j.get("mana")) + " mana");
             out.add("Best case " + text(j.get("value_best")) + " · expected " + text(j.get("value_expected")));
+            Long radius = burstRadius();
+            if (radius != null) out.add(Readout.burstLine(radius));
+            if (j.get("pace") instanceof Json.Obj p) {
+                out.add("Sustained " + text(p.get("sustained_dps")) + " damage a second · the zone " + text(p.get("zone"))
+                        + " sword " + text(p.get("sword_dps")));
+            }
             if (!delta.isEmpty()) out.add(delta);
         }
         for (String w : r.warnings()) out.add("Warning: " + w);
@@ -755,6 +975,12 @@ public final class WindowModel {
         delta = "";
     }
 
+    /** Beside the cast time: the items that keep their own, or nothing. */
+    private String castTimeNote(String spellId) {
+        String n = ctx.castTimeNote() == null ? null : ctx.castTimeNote().apply(spellId);
+        return n == null ? "" : n;
+    }
+
     private String freeRuleId(String base) {
         java.util.Set<String> ids = new java.util.HashSet<>();
         for (String k : List.of("riders", "requires")) for (Json j : arr(editor.draft().spell(), k)) ids.add(str((Json.Obj) j, "id"));
@@ -762,9 +988,13 @@ public final class WindowModel {
         for (int i = 2; ; i++) if (!ids.contains(base + i)) return base + i;
     }
 
-    private String affects() {
-        Json.Obj del = (Json.Obj) editor.draft().spell().get("delivery");
-        return del.get("burst") instanceof Json.Obj b && str(b, "affects") != null ? str(b, "affects") : "others";
+    /** The draft's burst radius in thousandths of a block, or null without a burst. */
+    private Long burstRadius() {
+        if (editor.draft() == null || !(editor.draft().spell().get("delivery") instanceof Json.Obj del)) return null;
+        if (!(del.get("burst") instanceof Json.Obj) || !(del.get("params") instanceof Json.Obj ps)
+                || !(ps.get("burst.radius") instanceof Json.Num n)) return null;
+        Milli.Parsed m = Milli.parseMilli(n.text());
+        return m.problem() == null && m.value() > 0 ? m.value() : null;
     }
 
     private String describeRule(Json.Obj rule) {
@@ -788,7 +1018,16 @@ public final class WindowModel {
         return m;
     }
 
+    /** The server's override of a spell, or null. */
+    private Spell overrideOf(String id) {
+        Editor.ModFiles f = editor.library().get(Editor.overridesOf(modOf(id)));
+        if (f != null) for (Spell s : spellsOf(f)) if (s.id().equals(id)) return s;
+        return null;
+    }
+
     private Spell librarySpell(String id) {
+        Spell over = overrideOf(id);
+        if (over != null) return over;
         for (Editor.ModFiles f : editor.library().values()) for (Spell s : spellsOf(f)) if (s.id().equals(id)) return s;
         return null;
     }
@@ -933,7 +1172,7 @@ public final class WindowModel {
     private static String text(Json v) {
         if (v instanceof Json.Str s) return s.value();
         if (v instanceof Json.Num n) return n.text();
-        return "–";
+        return "-"; // Hytale's font has no en dash
     }
 
     private static String s(Object o) {

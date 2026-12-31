@@ -13,7 +13,7 @@ $C.@Container {
 
   #Title {
     Group {
-      $C.@Title {
+      $C.@Title #WindowTitle {
         @Text = "SpellCrafter";
       }
     }

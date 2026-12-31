@@ -5,6 +5,7 @@ import java.util.Map;
 
 import spellcrafter.core.format.Problem;
 import spellcrafter.core.json.Json;
+import spellcrafter.core.model.Condition;
 import spellcrafter.core.model.Model.Component;
 import spellcrafter.core.model.Model.Pick;
 
@@ -22,11 +23,16 @@ public sealed interface CastResult permits CastResult.CastPlan, CastResult.Fizzl
      * The spell goes ahead. {@code payloads} are base payloads in authored order, then additions (pick options and
      * reroll options among them: {@link Resolve} decides who gets what); {@code consume} lists the components the
      * adapter removes; {@code capped} every cap that changed a number or dropped something. {@code burst} is the burst's
-     * {@code affects} (null for none; its radius is the delivery's {@code burst.radius}), {@code picks} the pick groups.
+     * {@code affects} (null for none; its radius is the delivery's {@code burst.radius}), {@code picks} the pick groups, {@code burstOnly} the burst's {@code only} (null for none).
      */
     record CastPlan(Planned delivery, List<Planned> payloads, List<Component> consume, String profile,
             Map<String, ReportEntry> report, List<CapHit> capped, RecheckPlan recheck, String burst,
-            List<Pick> picks) implements CastResult {
+            List<Pick> picks, Condition burstOnly) implements CastResult {
+        public CastPlan(Planned delivery, List<Planned> payloads, List<Component> consume, String profile,
+                Map<String, ReportEntry> report, List<CapHit> capped, RecheckPlan recheck, String burst,
+                List<Pick> picks) {
+            this(delivery, payloads, consume, profile, report, capped, recheck, burst, picks, null);
+        }
     }
 
     /** A gate answered FALSE, or a component is missing. Nothing is spent. */

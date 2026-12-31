@@ -16,10 +16,26 @@ public interface PayloadPort {
      */
     record Apply(String provider, String effect, String target, String actor, String sourceId, Double strength,
             Double durationSeconds, boolean suppressOnApply, Json messages) {
+        /** The same application with these numbers. */
+        public Apply with(Double newStrength, Double newDuration) {
+            return new Apply(provider, effect, target, actor, sourceId, newStrength, newDuration, suppressOnApply, messages);
+        }
     }
 
+    /** How an effect that was applied stands: still running and ours, over (or another caller's now), or its bearer isn't loaded. */
+    enum Live { RUNNING, GONE, AWAY }
+
     /** The result: applied, or refused with BuffEffects' code (such as {@code capped:...}) and message. */
-    record Result(boolean applied, String code, String message) {
+    record Result(boolean applied, String code, String message, String applicationId) {
+        public Result(boolean applied, String code, String message) {
+            this(applied, code, message, null);
+        }
+
+        /** Applied, with the provider's id for the application. */
+        public static Result ok(String applicationId) {
+            return new Result(true, null, null, applicationId);
+        }
+
         public static Result ok() {
             return new Result(true, null, null);
         }
@@ -54,6 +70,32 @@ public interface PayloadPort {
     /** The effect as its provider describes it (parts, duration, bounds), for the stat block; null if unknown. */
     default spellcrafter.core.editor.Effect describe(String effect) {
         return null;
+    }
+
+    /**
+     * Ends every application of {@code effect} on {@code target} (BuffEffects' {@code remove} by effect). Returns how
+     * many ended. Ghost Form ends when its bearer casts (release-1.0.1.md 3): the adapter calls this before a cast's
+     * payloads go out, for each effect whose definition says {@code "ends_on": ["attack"]}.
+     */
+    default int end(String target, String effect) {
+        return 0;
+    }
+
+    /** Whether an effect a cast applied is still running (for rechecks, spell-format 11). */
+    default Live live(Lasting.Held h) {
+        return Live.GONE;
+    }
+
+    /** Ends one application, and only it. */
+    default void end(Lasting.Held h) {
+    }
+
+    /**
+     * Gives a running effect new numbers: {@code as}, with {@code longer} seconds added to the time it has left (or
+     * taken off). A refusal leaves it as it was.
+     */
+    default Result change(Lasting.Held h, Apply as, double longer) {
+        return new Result(false, "unsupported", name() + " can't change a running effect");
     }
 
     /** Every effect id the provider lists (BuffEffects' {@code list}), for the editor's catalog; empty if unknown. */

@@ -1,0 +1,28 @@
+{
+  "bolts": {
+    "Hledjolf:SpellCrafter/chill": "SpellCrafter_Bolt_Chill",
+    "Hledjolf:SpellCrafter/darkness": "SpellCrafter_Bolt_Darkness",
+    "Hledjolf:SpellCrafter/enfeeble": "SpellCrafter_Bolt_Enfeeble",
+    "Hledjolf:SpellCrafter/expose": "SpellCrafter_Bolt_Expose",
+    "Hledjolf:SpellCrafter/fireball": "SpellCrafter_Bolt_Fireball",
+    "Hledjolf:SpellCrafter/flame_bolt": "SpellCrafter_Bolt_FlameBolt",
+    "Hledjolf:SpellCrafter/flame_bolt_grand": "SpellCrafter_Bolt_FlameBoltGrand",
+    "Hledjolf:SpellCrafter/flame_bolt_greater": "SpellCrafter_Bolt_FlameBoltGreater",
+    "Hledjolf:SpellCrafter/flame_bolt_lesser": "SpellCrafter_Bolt_FlameBoltLesser",
+    "Hledjolf:SpellCrafter/frost_lock": "SpellCrafter_Bolt_FrostLock",
+    "Hledjolf:SpellCrafter/kindle": "SpellCrafter_Bolt_Kindle",
+    "Hledjolf:SpellCrafter/petrify": "SpellCrafter_Bolt_Petrify",
+    "Hledjolf:SpellCrafter/prismatic_spray": "SpellCrafter_Bolt_PrismaticSpray",
+    "Hledjolf:SpellCrafter/shadow_bolt": "SpellCrafter_Bolt_ShadowBolt",
+    "Hledjolf:SpellCrafter/shock": "SpellCrafter_Bolt_Shock",
+    "Hledjolf:SpellCrafter/shocking_grasp": "SpellCrafter_Bolt_ShockingGrasp",
+    "Hledjolf:SpellCrafter/slow": "SpellCrafter_Bolt_Slow",
+    "Hledjolf:SpellCrafter/smite": "SpellCrafter_Bolt_Smite",
+    "Hledjolf:SpellCrafter/thunderclap": "SpellCrafter_Bolt_Thunderclap",
+    "Hledjolf:SpellCrafter/vampiric_touch": "SpellCrafter_Bolt_VampiricTouch",
+    "Hledjolf:SpellCrafter/venom": "SpellCrafter_Bolt_Venom"
+  },
+  "ends_on_attack": [
+    "Hledjolf:SpellCrafter/ghost_form"
+  ]
+}

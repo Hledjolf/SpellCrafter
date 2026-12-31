@@ -1,0 +1,48 @@
+{
+ "format": "spellcrafter.spells",
+ "format_version": "1.0",
+ "mod": {
+  "id": "YourName:YourMod"
+ },
+ "spells": [
+  {
+   "id": "YourName:YourMod/ember_dart",
+   "name": "Ember Dart",
+   "origin": {
+    "kind": "native"
+   },
+   "categories": [
+    "spellcrafter:fire"
+   ],
+   "delivery": {
+    "kind": "projectile",
+    "params": {
+     "range": 24,
+     "speed": 30
+    }
+   },
+   "cast": {
+    "time": 1.0,
+    "cooldown": 2.0
+   },
+   "payloads": [
+    {
+     "id": "hit",
+     "provider": "BuffEffects",
+     "op": "apply",
+     "effect": "Hledjolf:SpellCrafter/flame_bolt",
+     "params": {
+      "strength": 1.0
+     }
+    }
+   ],
+   "cost": {
+    "mana": 12
+   },
+   "provenance": {
+    "author": "YourName",
+    "created": "2026-12-01"
+   }
+  }
+ ]
+}

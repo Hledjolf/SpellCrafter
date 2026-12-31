@@ -3,10 +3,12 @@ package spellcrafter.hytale.window;
 import com.hypixel.hytale.codec.builder.BuilderCodec;
 import com.hypixel.hytale.component.Ref;
 import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.protocol.packets.interface_.CustomPage;
 import com.hypixel.hytale.protocol.packets.interface_.CustomPageLifetime;
 import com.hypixel.hytale.server.core.HytaleServer;
 import com.hypixel.hytale.server.core.entity.entities.Player;
 import com.hypixel.hytale.server.core.entity.entities.player.pages.InteractiveCustomUIPage;
+import com.hypixel.hytale.server.core.entity.entities.player.pages.PageManager;
 import com.hypixel.hytale.server.core.ui.builder.UICommandBuilder;
 import com.hypixel.hytale.server.core.ui.builder.UIEventBuilder;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
@@ -126,13 +128,7 @@ public final class EditorPage extends InteractiveCustomUIPage<EditorPage.NoEvent
             ScheduledFuture<?> old = pendingRedraw;
             if (old != null) old.cancel(false);
             String act = action;
-            pendingRedraw = HytaleServer.SCHEDULED_EXECUTOR.schedule(() -> {
-                UiOps later;
-                synchronized (model) {
-                    later = HytaleRenderer.render(model.deferredOps(act));
-                }
-                send(later);
-            }, TYPING_DELAY_MS, TimeUnit.MILLISECONDS);
+            pendingRedraw = HytaleServer.get().getTaskScheduler().schedule(() -> redraw(act), TYPING_DELAY_MS, TimeUnit.MILLISECONDS);
             return;
         }
         send(ops);
@@ -146,14 +142,49 @@ public final class EditorPage extends InteractiveCustomUIPage<EditorPage.NoEvent
         super.onDismiss(ref, store);
     }
 
+    /**
+     * Typing paused: redraws what it changed. Built and sent on the player's world thread, where clicks are handled and
+     * pages are opened and closed, so nothing comes between building the update and sending it.
+     */
+    private void redraw(String action) {
+        Ref<EntityStore> ref = playerRef.getReference();
+        if (closed || ref == null || !ref.isValid()) return;
+        try {
+            ref.getStore().getExternalData().getWorld().execute(() -> {
+                if (openPages() == null) return;
+                UiOps later;
+                synchronized (model) {
+                    later = HytaleRenderer.render(model.deferredOps(action));
+                }
+                send(later);
+            });
+        } catch (RuntimeException e) {
+            log.accept("no redraw: the player's world takes no more tasks");
+        }
+    }
+
+    /** The player's page manager while this is the page they have open, else null. On the world thread. */
+    private PageManager openPages() {
+        Ref<EntityStore> ref = playerRef.getReference();
+        if (closed || ref == null || !ref.isValid()) return null;
+        Player p = ref.getStore().getComponent(ref, Player.getComponentType());
+        return p != null && p.getPageManager().getCustomPage() == this ? p.getPageManager() : null;
+    }
+
+    /**
+     * Sends an update, on the world thread. The client gives it to whatever page is open, and disconnects on an element
+     * that page doesn't have, so it goes out in the same step as the check that this page is open. Not through {@code
+     * sendUpdate}: that only queues it on the world, and another page opening in between gets it.
+     */
     private void send(UiOps ops) {
-        // A late redraw must never land on another page the player opened since.
-        if (closed || ops == null || ops.isEmpty()) return;
+        if (ops == null || ops.isEmpty()) return;
+        PageManager pages = openPages();
+        if (pages == null) return;
         try {
             UICommandBuilder cmd = new UICommandBuilder();
             UIEventBuilder ev = new UIEventBuilder();
             UiTranslate.into(ops, cmd, ev);
-            sendUpdate(cmd, ev, false);
+            pages.updateLegacyCustomPage(new CustomPage(getClass().getName(), false, false, getLifetime(), cmd.getCommands(), ev.getEvents()));
         } catch (RuntimeException e) {
             log.accept("window update failed: " + e);
         }

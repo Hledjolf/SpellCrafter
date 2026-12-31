@@ -1,0 +1,1048 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/Hledjolf/SpellCrafter/docs/spell-format.schema.json",
+ "title": "SpellCrafter spell format 1.0",
+ "description": "A spellcrafter.spells pack or a spellcrafter.vessels file (docs/spell-format.md). Generated from SpellCrafter's loader. The loader is the authority: what it refuses, this schema may not catch.",
+ "oneOf": [
+  {
+   "$ref": "#/$defs/spells_file"
+  },
+  {
+   "$ref": "#/$defs/vessels_file"
+  }
+ ],
+ "$defs": {
+  "number": {
+   "type": "number",
+   "minimum": -100000000,
+   "maximum": 100000000,
+   "$comment": "At most 3 decimal places (too_many_decimals): the loader checks that; a schema can't, exactly, with floating point."
+  },
+  "seconds": {
+   "type": "number",
+   "minimum": 0,
+   "maximum": 100000000,
+   "$comment": "Seconds, at most 3 decimals."
+  },
+  "whole": {
+   "type": "integer",
+   "minimum": -9007199254740992,
+   "maximum": 9007199254740992
+  },
+  "count": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 9007199254740992
+  },
+  "percent": {
+   "type": "integer",
+   "minimum": -10000,
+   "maximum": 10000,
+   "description": "A whole percentage."
+  },
+  "text": {
+   "type": "string",
+   "minLength": 1
+  },
+  "local_id": {
+   "type": "string",
+   "pattern": "^[a-z0-9_.-]+$",
+   "description": "A local id: lower-case letters, digits, _, . and -. Unique within its spell."
+  },
+  "qualified_id": {
+   "type": "string",
+   "pattern": "^.+/[a-z0-9_.-]+$",
+   "description": "<mod id>/<local id>. The mod id runs to the last /."
+  },
+  "namespaced": {
+   "type": "string",
+   "pattern": "^[^:]+:.+$",
+   "description": "<namespace>:<name>."
+  },
+  "format_version": {
+   "type": "string",
+   "pattern": "^1\\.[0-9]+$",
+   "description": "MAJOR.MINOR. This reader takes major 1 (unsupported_version otherwise)."
+  },
+  "params": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "#/$defs/number"
+   },
+   "description": "Named numbers: strength, duration (seconds), range, speed, burst.radius..."
+  },
+  "percents": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "#/$defs/percent"
+   }
+  },
+  "mod": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/text"
+    },
+    "name": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "id"
+   ],
+   "description": "The pack's mod. Every id in the file starts with mod.id (mod_mismatch)."
+  },
+  "bindings": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object"
+   },
+   "description": "Per game: { \"hytale\": { ... } }. Each game reads only its own entry."
+  },
+  "condition": {
+   "description": "CommandDeck's conditions 1.0: { \"type\": ..., fields }, combined with all, any and not.",
+   "type": "object",
+   "required": [
+    "type"
+   ],
+   "if": {
+    "properties": {
+     "type": {
+      "enum": [
+       "all",
+       "any"
+      ]
+     }
+    }
+   },
+   "then": {
+    "type": "object",
+    "properties": {
+     "type": {
+      "enum": [
+       "all",
+       "any"
+      ]
+     },
+     "of": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/condition"
+      },
+      "minItems": 1
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "type",
+     "of"
+    ]
+   },
+   "else": {
+    "if": {
+     "properties": {
+      "type": {
+       "const": "not"
+      }
+     }
+    },
+    "then": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "const": "not"
+      },
+      "of": {
+       "$ref": "#/$defs/condition"
+      }
+     },
+     "additionalProperties": false,
+     "required": [
+      "type",
+      "of"
+     ]
+    },
+    "else": {
+     "properties": {
+      "type": {
+       "anyOf": [
+        {
+         "enum": [
+          "item_count",
+          "stat",
+          "health",
+          "time_of_day",
+          "distance",
+          "in_area",
+          "player_online",
+          "is_night",
+          "weather",
+          "zone",
+          "in_fluid",
+          "near_fluid",
+          "near_entity",
+          "wielding",
+          "wearing"
+         ]
+        },
+        {
+         "type": "string",
+         "pattern": "\\."
+        }
+       ],
+       "description": "A conditions 1.0 type, or another mod's (with a dot: buffeffects.has_effect). Anything else is unknown_type."
+      }
+     },
+     "additionalProperties": true
+    }
+   }
+  },
+  "gate": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/local_id"
+    },
+    "when": {
+     "$ref": "#/$defs/condition"
+    },
+    "recheck": {
+     "enum": [
+      "cast",
+      "tick"
+     ]
+    },
+    "recheck_every": {
+     "type": "number",
+     "exclusiveMinimum": 0,
+     "maximum": 100000000
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "when"
+   ],
+   "description": "A requirement: FALSE fizzles the cast, UNKNOWN makes it unavailable."
+  },
+  "payload": {
+   "if": {
+    "required": [
+     "reroll"
+    ]
+   },
+   "then": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "$ref": "#/$defs/local_id"
+     },
+     "pick": {
+      "type": "string"
+     },
+     "weight": {
+      "$ref": "#/$defs/count"
+     },
+     "reroll": {
+      "$ref": "#/$defs/count"
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "id",
+     "pick",
+     "reroll"
+    ],
+    "description": "A pick group's reroll option: roll this many more times, leaving this option out."
+   },
+   "else": {
+    "type": "object",
+    "required": [
+     "id",
+     "provider",
+     "op"
+    ],
+    "properties": {
+     "id": {
+      "$ref": "#/$defs/local_id"
+     },
+     "provider": {
+      "$ref": "#/$defs/text"
+     },
+     "op": {
+      "$ref": "#/$defs/text"
+     },
+     "effect": {
+      "$ref": "#/$defs/text"
+     },
+     "params": {
+      "$ref": "#/$defs/params"
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "target": {
+      "enum": [
+       "target",
+       "caster",
+       "area"
+      ]
+     },
+     "chance": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "pick": {
+      "type": "string"
+     },
+     "weight": {
+      "$ref": "#/$defs/count"
+     }
+    },
+    "additionalProperties": true,
+    "$comment": "Other keys belong to the provider and pass through. In 1.0 every payload is { \"provider\": \"BuffEffects\", \"op\": \"apply\", \"effect\": ... }.",
+    "dependentRequired": {
+     "weight": [
+      "pick"
+     ]
+    },
+    "if": {
+     "required": [
+      "pick"
+     ]
+    },
+    "then": {
+     "not": {
+      "required": [
+       "chance"
+      ]
+     }
+    }
+   }
+  },
+  "rider": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/local_id"
+    },
+    "when": {
+     "$ref": "#/$defs/condition"
+    },
+    "plus": {
+     "$ref": "#/$defs/params"
+    },
+    "bonus_pct": {
+     "$ref": "#/$defs/percents"
+    },
+    "more_pct": {
+     "$ref": "#/$defs/percents"
+    },
+    "add": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/payload"
+     }
+    },
+    "only_tags": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "recheck": {
+     "enum": [
+      "cast",
+      "tick"
+     ]
+    },
+    "recheck_every": {
+     "type": "number",
+     "exclusiveMinimum": 0,
+     "maximum": 100000000
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "when"
+   ]
+  },
+  "delivery": {
+   "type": "object",
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "kind": {
+     "enum": [
+      "self",
+      "touch",
+      "projectile"
+     ],
+     "$comment": "area, aura and placed are reserved: the format reads them, but no game casts them in 1.0."
+    },
+    "params": {
+     "$ref": "#/$defs/params"
+    },
+    "burst": {
+     "type": "object",
+     "properties": {
+      "affects": {
+       "enum": [
+        "others",
+        "all",
+        "enemies",
+        "allies",
+        "other_allies"
+       ],
+       "default": "others"
+      },
+      "only": {
+       "$ref": "#/$defs/condition"
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "required": [
+       "burst"
+      ]
+     },
+     "then": {
+      "required": [
+       "params"
+      ],
+      "properties": {
+       "params": {
+        "required": [
+         "burst.radius"
+        ],
+        "properties": {
+         "burst.radius": {
+          "exclusiveMinimum": 0
+         }
+        }
+       }
+      }
+     },
+     "else": {
+      "properties": {
+       "params": {
+        "not": {
+         "required": [
+          "burst.radius"
+         ]
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  "component": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/local_id"
+    },
+    "item": {
+     "$ref": "#/$defs/text"
+    },
+    "tag": {
+     "$ref": "#/$defs/text"
+    },
+    "count": {
+     "$ref": "#/$defs/count"
+    },
+    "consumed": {
+     "type": "boolean"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "count",
+    "consumed"
+   ],
+   "oneOf": [
+    {
+     "required": [
+      "item"
+     ]
+    },
+    {
+     "required": [
+      "tag"
+     ]
+    }
+   ]
+  },
+  "caps": {
+   "type": "object",
+   "properties": {
+    "params": {
+     "$ref": "#/$defs/params"
+    },
+    "bonus_pct": {
+     "$ref": "#/$defs/percent"
+    },
+    "more_pct": {
+     "type": "object",
+     "properties": {
+      "each": {
+       "$ref": "#/$defs/percent"
+      },
+      "per_param": {
+       "$ref": "#/$defs/whole"
+      }
+     },
+     "additionalProperties": false
+    },
+    "added_payloads": {
+     "$ref": "#/$defs/whole"
+    }
+   },
+   "additionalProperties": false,
+   "description": "Your own caps: they can only tighten the server's."
+  },
+  "spell": {
+   "type": "object",
+   "properties": {
+    "format": {
+     "const": "spellcrafter.spell"
+    },
+    "format_version": {
+     "$ref": "#/$defs/format_version"
+    },
+    "id": {
+     "$ref": "#/$defs/qualified_id"
+    },
+    "name": {
+     "$ref": "#/$defs/text"
+    },
+    "origin": {
+     "type": "object",
+     "required": [
+      "kind"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "kind": {
+       "enum": [
+        "native",
+        "derived"
+       ]
+      },
+      "from": {
+       "$ref": "#/$defs/text"
+      }
+     },
+     "if": {
+      "properties": {
+       "kind": {
+        "const": "derived"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "from"
+      ]
+     }
+    },
+    "categories": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/namespaced"
+     }
+    },
+    "groups": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/qualified_id"
+     }
+    },
+    "cast": {
+     "type": "object",
+     "properties": {
+      "time": {
+       "$ref": "#/$defs/seconds"
+      },
+      "cooldown": {
+       "$ref": "#/$defs/seconds"
+      }
+     },
+     "additionalProperties": false,
+     "required": [
+      "time",
+      "cooldown"
+     ],
+     "description": "The cooldown runs from the start of the cast, per caster and spell."
+    },
+    "delivery": {
+     "$ref": "#/$defs/delivery"
+    },
+    "components": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/component"
+     }
+    },
+    "payloads": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/payload"
+     },
+     "minItems": 1
+    },
+    "requires": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/gate"
+     }
+    },
+    "riders": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/rider"
+     }
+    },
+    "picks": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "$ref": "#/$defs/local_id"
+       },
+       "rolls": {
+        "$ref": "#/$defs/count"
+       }
+      },
+      "additionalProperties": false,
+      "required": [
+       "id"
+      ]
+     }
+    },
+    "caps": {
+     "$ref": "#/$defs/caps"
+    },
+    "provenance": {
+     "type": "object",
+     "required": [
+      "author"
+     ],
+     "properties": {
+      "author": {
+       "$ref": "#/$defs/text"
+      }
+     },
+     "description": "Who made it, when (created) and from what (made_from)."
+    },
+    "cost": {
+     "type": "object",
+     "properties": {
+      "mana": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740992
+      }
+     },
+     "additionalProperties": false,
+     "required": [
+      "mana"
+     ]
+    },
+    "bindings": {
+     "$ref": "#/$defs/bindings"
+    },
+    "uses": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/text"
+     }
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "name",
+    "origin",
+    "cast",
+    "delivery",
+    "payloads",
+    "provenance",
+    "cost"
+   ],
+   "dependentRequired": {
+    "format": [
+     "format_version"
+    ],
+    "format_version": [
+     "format"
+    ]
+   },
+   "$comment": "Also checked at load: payload ids unique; gate and rider ids unique together; each payload's pick names a group in picks, and each group has a payload among its options; target area only with a burst; gates and riders at most the server's riders_per_cast."
+  },
+  "group": {
+   "type": "object",
+   "properties": {
+    "format": {
+     "const": "spellcrafter.group"
+    },
+    "format_version": {
+     "$ref": "#/$defs/format_version"
+    },
+    "id": {
+     "$ref": "#/$defs/qualified_id"
+    },
+    "name": {
+     "$ref": "#/$defs/text"
+    },
+    "members": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/qualified_id"
+     }
+    },
+    "include": {
+     "type": "object",
+     "properties": {
+      "categories": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/namespaced"
+       }
+      },
+      "groups": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/qualified_id"
+       }
+      }
+     },
+     "additionalProperties": false
+    },
+    "exclude": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/qualified_id"
+     }
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "name"
+   ]
+  },
+  "circumstance": {
+   "type": "object",
+   "properties": {
+    "format": {
+     "const": "spellcrafter.circumstance"
+    },
+    "format_version": {
+     "$ref": "#/$defs/format_version"
+    },
+    "id": {
+     "$ref": "#/$defs/qualified_id"
+    },
+    "name": {
+     "$ref": "#/$defs/text"
+    },
+    "applies_to": {
+     "type": "object",
+     "properties": {
+      "ids": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/qualified_id"
+       }
+      },
+      "categories": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/namespaced"
+       }
+      },
+      "groups": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/qualified_id"
+       }
+      },
+      "exclude": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/qualified_id"
+       }
+      }
+     },
+     "additionalProperties": false,
+     "anyOf": [
+      {
+       "required": [
+        "ids"
+       ],
+       "properties": {
+        "ids": {
+         "minItems": 1
+        }
+       }
+      },
+      {
+       "required": [
+        "categories"
+       ],
+       "properties": {
+        "categories": {
+         "minItems": 1
+        }
+       }
+      },
+      {
+       "required": [
+        "groups"
+       ],
+       "properties": {
+        "groups": {
+         "minItems": 1
+        }
+       }
+      }
+     ]
+    },
+    "when": {
+     "$ref": "#/$defs/condition"
+    },
+    "requires": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/gate"
+     }
+    },
+    "provenance": {
+     "type": "object"
+    },
+    "plus": {
+     "$ref": "#/$defs/params"
+    },
+    "bonus_pct": {
+     "$ref": "#/$defs/percents"
+    },
+    "more_pct": {
+     "$ref": "#/$defs/percents"
+    },
+    "add": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/payload"
+     }
+    },
+    "only_tags": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "recheck": {
+     "enum": [
+      "cast",
+      "tick"
+     ]
+    },
+    "recheck_every": {
+     "type": "number",
+     "exclusiveMinimum": 0,
+     "maximum": 100000000
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "name",
+    "applies_to"
+   ]
+  },
+  "spells_file": {
+   "type": "object",
+   "properties": {
+    "format": {
+     "const": "spellcrafter.spells"
+    },
+    "format_version": {
+     "$ref": "#/$defs/format_version"
+    },
+    "mod": {
+     "$ref": "#/$defs/mod"
+    },
+    "game": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    },
+    "spells": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/spell"
+     }
+    },
+    "groups": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/group"
+     }
+    },
+    "circumstances": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/circumstance"
+     }
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "format",
+    "format_version",
+    "mod",
+    "spells"
+   ],
+   "description": "A spell pack. Any error refuses the whole file."
+  },
+  "recipe": {
+   "type": "object",
+   "properties": {
+    "bench": {
+     "$ref": "#/$defs/text"
+    },
+    "category": {
+     "$ref": "#/$defs/text"
+    },
+    "inputs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "item": {
+        "$ref": "#/$defs/namespaced"
+       },
+       "count": {
+        "$ref": "#/$defs/count"
+       }
+      },
+      "additionalProperties": false,
+      "required": [
+       "item",
+       "count"
+      ]
+     },
+     "minItems": 1
+    },
+    "output": {
+     "$ref": "#/$defs/count"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "bench",
+    "inputs",
+    "output"
+   ]
+  },
+  "vessel": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/qualified_id"
+    },
+    "kind": {
+     "enum": [
+      "scroll",
+      "potion",
+      "wand"
+     ]
+    },
+    "spell": {
+     "$ref": "#/$defs/qualified_id"
+    },
+    "recipe": {
+     "$ref": "#/$defs/recipe"
+    },
+    "bindings": {
+     "type": "object",
+     "properties": {
+      "hytale": {
+       "type": "object",
+       "required": [
+        "item"
+       ],
+       "properties": {
+        "item": {
+         "$ref": "#/$defs/text"
+        }
+       }
+      }
+     }
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "kind",
+    "spell",
+    "bindings"
+   ],
+   "description": "A potion holds only a self spell (vessel_delivery); the spell must be loaded (unknown_spell). On Hytale, bindings.hytale.item is required."
+  },
+  "vessels_file": {
+   "type": "object",
+   "properties": {
+    "format": {
+     "const": "spellcrafter.vessels"
+    },
+    "format_version": {
+     "$ref": "#/$defs/format_version"
+    },
+    "mod": {
+     "$ref": "#/$defs/mod"
+    },
+    "game": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    },
+    "vessels": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/vessel"
+     }
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "format",
+    "format_version",
+    "mod",
+    "vessels"
+   ],
+   "description": "Scrolls, potions and wands. A vessel with an error is left out; the rest load."
+  }
+ }
+}

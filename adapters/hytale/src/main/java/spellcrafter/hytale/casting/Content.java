@@ -6,7 +6,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import spellcrafter.core.eval.CastInput;
 import spellcrafter.core.format.Formats;
+import spellcrafter.core.format.Loader;
 import spellcrafter.core.format.Parsed;
 import spellcrafter.core.format.Problem;
 import spellcrafter.core.json.Json;
@@ -18,17 +20,23 @@ import spellcrafter.core.model.Model.Vessel;
 
 /**
  * The loaded spells and vessels, read through the core. A vessel is found by its game item id (its
- * {@code bindings.hytale.item}). Anything the core refuses is reported in {@link #problems()} and left out.
+ * {@code bindings.hytale.item}). Anything the core refuses is reported in {@link #problems()} and left out; what
+ * the server's overrides did is in {@link #notices()}.
  */
 public final class Content {
     private final Map<String, Spell> spells = new LinkedHashMap<>();
     private final Map<String, Vessel> vessels = new LinkedHashMap<>();
+    private final Map<String, Model.Group> groups = new LinkedHashMap<>();
+    private final Map<String, Model.Circumstance> circumstances = new LinkedHashMap<>();
     private final Map<String, Vessel> byItem = new LinkedHashMap<>();
     private final List<String> problems = new ArrayList<>();
     private Profile profile;
     private ServerSettings settings = Model.DEFAULT_SETTINGS;
     private Settings options;
     private final List<String> disabled = new ArrayList<>();
+    private final List<String> notices = new ArrayList<>();
+    private final List<String> held = new ArrayList<>();
+    private final java.util.Set<String> overridden = new java.util.LinkedHashSet<>();
 
     /** A document to read: where it came from (for messages) and its text. */
     public record Source(String name, String text) {
@@ -41,42 +49,50 @@ public final class Content {
     /** As {@link #load(Source, List, List)}, leaving out the spell packs of the mods in {@code disabledMods}. */
     public static Content load(Source profileDoc, List<Source> spellPacks, List<Source> vesselFiles,
             List<String> disabledMods) {
+        return load(profileDoc, spellPacks, vesselFiles, List.of(), List.of(), disabledMods);
+    }
+
+    /**
+     * Every pack, then the server's override files (release-1.0.1.md 6 and 7), through the core's {@link Loader}.
+     * A vessel must also name its Hytale item ({@code bindings.hytale.item}) to be used here.
+     */
+    public static Content load(Source profileDoc, List<Source> spellPacks, List<Source> vesselFiles,
+            List<Source> overrideSpells, List<Source> overrideVessels, List<String> disabledMods) {
         Content c = new Content();
         Json pj = c.json(profileDoc);
         if (pj != null) c.profile = c.ok(profileDoc.name(), Formats.profile(pj));
-        for (Source s : spellPacks) {
-            Json j = c.json(s);
-            Formats.Pack pack = j == null ? null : c.ok(s.name(), Formats.pack(j, Formats.Options.DEFAULT));
-            if (pack == null) continue;
-            if (disabledMods.contains(pack.modId())) {
-                c.disabled.add(pack.modId());
+        Loader.Result r = Loader.load(new Loader.Input(sources(spellPacks), sources(vesselFiles), sources(overrideSpells),
+                sources(overrideVessels), disabledMods), Formats.Options.DEFAULT);
+        for (Loader.Note n : r.notes()) {
+            switch (n.kind()) {
+                case "refused" -> c.problems.add(n.line() + " (the whole file is refused)");
+                case "skipped" -> c.problems.add(n.line() + " (skipped)");
+                case "warning" -> c.problems.add(n.line());
+                default -> c.notices.add(n.line());
+            }
+        }
+        c.spells.putAll(r.spells());
+        c.groups.putAll(r.groups());
+        c.circumstances.putAll(r.circumstances());
+        c.disabled.addAll(r.disabledMods());
+        c.held.addAll(r.heldMods());
+        c.overridden.addAll(r.overridden());
+        for (Vessel v : r.vessels().values()) {
+            String item = hytaleItem(v);
+            if (item == null) {
+                c.problems.add(v.id() + ": no bindings.hytale.item, so it can't be used here");
                 continue;
             }
-            for (Spell sp : pack.spells()) {
-                if (c.spells.putIfAbsent(sp.id(), sp) != null) c.problems.add(s.name() + ": spell " + sp.id() + " is loaded twice");
-            }
-        }
-        for (Source s : vesselFiles) {
-            Json j = c.json(s);
-            Formats.VesselPack pack = j == null ? null : c.ok(s.name(), Formats.vessels(j));
-            if (pack == null) continue;
-            List<Problem> ps = Formats.checkVessels(pack, c.spells);
-            for (Problem p : ps) c.problems.add(s.name() + p.pointer() + ": " + p.code() + ": " + p.message());
-            java.util.Set<String> bad = new java.util.HashSet<>();
-            for (Problem p : ps) bad.add(p.pointer().substring(0, p.pointer().indexOf('/', "/vessels/".length())));
-            for (int i = 0; i < pack.vessels().size(); i++) {
-                Vessel v = pack.vessels().get(i);
-                if (bad.contains("/vessels/" + i)) continue;
-                String item = hytaleItem(v);
-                if (item == null) {
-                    c.problems.add(s.name() + "/vessels/" + i + ": no bindings.hytale.item, so it can't be used here");
-                    continue;
-                }
-                c.vessels.put(v.id(), v);
-                c.byItem.put(item, v);
-            }
+            c.vessels.put(v.id(), v);
+            c.byItem.put(item, v);
         }
         return c;
+    }
+
+    private static List<Loader.Source> sources(List<Source> in) {
+        List<Loader.Source> out = new ArrayList<>();
+        for (Source s : in) out.add(new Loader.Source(s.name(), s.text()));
+        return out;
     }
 
     /**
@@ -88,12 +104,22 @@ public final class Content {
         spells.putAll(other.spells);
         vessels.clear();
         vessels.putAll(other.vessels);
+        groups.clear();
+        groups.putAll(other.groups);
+        circumstances.clear();
+        circumstances.putAll(other.circumstances);
         byItem.clear();
         byItem.putAll(other.byItem);
         problems.clear();
         problems.addAll(other.problems);
         disabled.clear();
         disabled.addAll(other.disabled);
+        notices.clear();
+        notices.addAll(other.notices);
+        held.clear();
+        held.addAll(other.held);
+        overridden.clear();
+        overridden.addAll(other.overridden);
         profile = other.profile;
     }
 
@@ -154,6 +180,26 @@ public final class Content {
         return Collections.unmodifiableList(disabled);
     }
 
+    /** Every group the spell is in, resolved (spell-format 9); for the cast API's events. */
+    public synchronized List<String> groupsOf(Spell s) {
+        return Loader.groupsOf(s, groups);
+    }
+
+    /**
+     * The circumstances in force for every cast: each loaded pack's, since a pack's are always in force and their
+     * {@code when} does the gating (spell-format 6.2). The core keeps those that reach the spell.
+     */
+    public synchronized List<CastInput.InForce> inForce() {
+        List<CastInput.InForce> out = new ArrayList<>();
+        for (Model.Circumstance c : circumstances.values()) out.add(new CastInput.InForce(c, "server"));
+        return out;
+    }
+
+    /** Every loaded spell group. */
+    public synchronized List<Model.Group> groups() {
+        return List.copyOf(groups.values());
+    }
+
     public Spell spell(String id) {
         return spells.get(id);
     }
@@ -169,6 +215,21 @@ public final class Content {
     /** The vessel for a game item id, or null. */
     public Vessel vesselForItem(String itemId) {
         return byItem.get(itemId);
+    }
+
+    /** What the overrides did, and packs left out: {@code override: <id> replaced (server)}, held files, and so on. */
+    public List<String> notices() {
+        return Collections.unmodifiableList(notices);
+    }
+
+    /** The mods whose override files are held, the mod not being loaded. */
+    public List<String> heldOverrides() {
+        return Collections.unmodifiableList(held);
+    }
+
+    /** Whether the server's overrides replaced this spell or vessel (for {@code /spell info}). */
+    public boolean overridden(String id) {
+        return overridden.contains(id);
     }
 
     public List<String> problems() {

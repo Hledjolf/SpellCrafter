@@ -153,11 +153,22 @@ public final class StatBlock {
         return out;
     }
 
-    /** A part's sentence; null for parts the stat block leaves out (looks, messages). */
+    /**
+     * A part's sentence; null for parts the stat block leaves out (looks, messages). With no duration, "for {duration} s"
+     * reads "until removed": Hytale's font has no infinity sign (it showed as "?").
+     */
     static String part(Json.Obj part, long s, Long durMs, T t) {
+        String line = sentence(part, s, durMs, t);
+        return line == null || durMs != null ? line : line.replace("for " + UNTIL + " s", "until removed");
+    }
+
+    /** Stands in for a missing duration until {@link #part} words it. */
+    private static final String UNTIL = "\u0000";
+
+    private static String sentence(Json.Obj part, long s, Long durMs, T t) {
         String type = str(part, "type");
         if (type == null) return null;
-        String dur = durMs == null ? "∞" : Milli.format(durMs);
+        String dur = durMs == null ? UNTIL : Milli.format(durMs);
         switch (type) {
             case "hit":
                 return t.f("spellcrafter.part.hit", "amount", Milli.format(scale(milli(part, "amount"), s)), "cause", str(part, "cause"));
@@ -322,7 +333,7 @@ public final class StatBlock {
     private static String text(Json v) {
         if (v instanceof Json.Str s) return s.value();
         if (v instanceof Json.Num n) return n.text();
-        if (v == null || v instanceof Json.Null) return "–";
+        if (v == null || v instanceof Json.Null) return "-"; // Hytale's font has no en dash
         return v.toString();
     }
 

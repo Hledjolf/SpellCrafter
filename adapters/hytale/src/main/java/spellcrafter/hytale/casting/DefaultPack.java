@@ -50,6 +50,52 @@ public final class DefaultPack {
         return source(vesselsFile());
     }
 
+    /**
+     * The server's override files ({@code overrides/<mod>/spells.json} or {@code vessels.json}), as {@link Content}
+     * sources named {@code overrides/<folder>/<file>}; in folder order, so a load is the same every time.
+     */
+    public List<Content.Source> overrideSources(String kind) {
+        Path root = dir.resolve("overrides");
+        if (!Files.isDirectory(root)) return List.of();
+        List<Content.Source> out = new java.util.ArrayList<>();
+        try (java.util.stream.Stream<Path> s = Files.list(root)) {
+            for (Path d : s.filter(Files::isDirectory).sorted().toList()) {
+                Path f = d.resolve(kind + ".json");
+                if (!Files.isRegularFile(f)) continue;
+                out.add(new Content.Source("overrides/" + d.getFileName() + "/" + f.getFileName(),
+                        Files.readString(f, StandardCharsets.UTF_8)));
+            }
+        } catch (IOException e) {
+            return out;
+        }
+        return out;
+    }
+
+    /**
+     * Each override folder's files, by the mod id they name, for the editor's library: saving a second override of
+     * the same mod adds to the file instead of starting a new one.
+     */
+    public Map<String, Editor.ModFiles> overrides() {
+        Map<String, Editor.ModFiles> out = new java.util.LinkedHashMap<>();
+        Path root = dir.resolve("overrides");
+        if (!Files.isDirectory(root)) return out;
+        try (java.util.stream.Stream<Path> s = Files.list(root)) {
+            for (Path d : s.filter(Files::isDirectory).sorted().toList()) {
+                Json.Obj sp = obj(d.resolve("spells.json"));
+                Json.Obj vs = obj(d.resolve("vessels.json"));
+                String mod = modId(sp != null ? sp : vs);
+                if (mod != null) out.put(Editor.overridesOf(mod), new Editor.ModFiles(sp, vs, true));
+            }
+        } catch (IOException e) {
+            return out;
+        }
+        return out;
+    }
+
+    private static String modId(Json.Obj doc) {
+        return doc != null && doc.get("mod") instanceof Json.Obj m && m.get("id") instanceof Json.Str s ? s.value() : null;
+    }
+
     /** Where a write goes: {@code default} files in the data folder, {@code overrides/<mod>} below it. */
     public Path pathOf(Editor.Write w) {
         String file = w.file().equals("spells.bak") ? "spells.json.bak" : w.file() + ".json";

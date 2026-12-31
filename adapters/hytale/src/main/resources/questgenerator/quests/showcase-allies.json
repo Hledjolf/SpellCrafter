@@ -1,0 +1,116 @@
+{
+  "format": "questgenerator.quests",
+  "format_version": "1.1",
+  "kind": "quest",
+  "id": "showcase-allies",
+  "type": "side",
+  "title": "spellcrafter.quest.showcase_allies.title",
+  "summary": "spellcrafter.quest.showcase_allies.summary",
+  "zone": 1,
+  "showcase": {
+    "kind": "first",
+    "order": 3
+  },
+  "band": "errand",
+  "scope": {
+    "progress": "personal"
+  },
+  "availability": {
+    "start": "command",
+    "repeat": "always"
+  },
+  "steps": [
+    {
+      "id": "blessing",
+      "journal": "spellcrafter.quest.showcase_allies.blessing",
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.draft",
+            "template": "blessing",
+            "burst": true,
+            "affects": "allies"
+          },
+          "show": "spellcrafter.quest.showcase_allies.blessing.show",
+          "hint": "spellcrafter.quest.showcase_allies.blessing.hint"
+        }
+      ]
+    },
+    {
+      "id": "bless",
+      "journal": "spellcrafter.quest.showcase_allies.bless",
+      "requires": {
+        "type": "step",
+        "step": "blessing",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.built",
+            "within": 1800,
+            "cast": true,
+            "affects": "allies"
+          },
+          "show": "spellcrafter.quest.showcase_allies.bless.show",
+          "hint": "spellcrafter.quest.showcase_allies.bless.hint"
+        }
+      ]
+    },
+    {
+      "id": "hex",
+      "journal": "spellcrafter.quest.showcase_allies.hex",
+      "requires": {
+        "type": "step",
+        "step": "bless",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.draft",
+            "template": "hex",
+            "burst": true,
+            "affects": "enemies"
+          },
+          "show": "spellcrafter.quest.showcase_allies.hex.show",
+          "hint": "spellcrafter.quest.showcase_allies.hex.hint"
+        }
+      ]
+    },
+    {
+      "id": "curse",
+      "journal": "spellcrafter.quest.showcase_allies.curse",
+      "requires": {
+        "type": "step",
+        "step": "hex",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.built",
+            "within": 1800,
+            "cast": true,
+            "affects": "enemies"
+          },
+          "show": "spellcrafter.quest.showcase_allies.curse.show",
+          "hint": "spellcrafter.quest.showcase_allies.curse.hint"
+        }
+      ]
+    },
+    {
+      "id": "done",
+      "terminal": "complete",
+      "requires": {
+        "type": "step",
+        "step": "curse",
+        "is": "complete"
+      }
+    }
+  ]
+}

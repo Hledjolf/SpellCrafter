@@ -1,0 +1,62 @@
+{
+  "format": "generousoperator.catalog",
+  "format_version": "1.1",
+  "mod": { "id": "Hledjolf:SpellCrafter", "name": "SpellCrafter" },
+  "kits": [
+    {
+      "id": "spells-starter",
+      "name": "Apprentice's Spells",
+      "description": "Three scrolls of Lesser Flame Bolt and two Lesser Heal potions.",
+      "group": "Supplies", "kind": "spells", "tier": 0, "tags": ["spells"], "power": 0,
+      "items": [
+        { "id": "SpellCrafter_Scroll_FlameBoltLesser", "count": 3 },
+        { "id": "SpellCrafter_Potion_HealLesser", "count": 2 }
+      ]
+    },
+    {
+      "id": "spells-z1",
+      "name": "Journeyman's Spells",
+      "description": "Two scrolls of Flame Bolt, one of Expose, and two Heal potions.",
+      "group": "Supplies", "kind": "spells", "tier": 1, "tags": ["spells"], "power": 485,
+      "items": [
+        { "id": "SpellCrafter_Scroll_FlameBolt", "count": 2 },
+        { "id": "SpellCrafter_Scroll_Expose", "count": 1 },
+        { "id": "SpellCrafter_Potion_Heal", "count": 2 }
+      ]
+    },
+    {
+      "id": "spells-z2",
+      "name": "Battle Spells",
+      "description": "Two scrolls of Greater Flame Bolt, one of Frost Lock, and two Greater Heal potions.",
+      "group": "Supplies", "kind": "spells", "tier": 2, "tags": ["spells"], "power": 669,
+      "items": [
+        { "id": "SpellCrafter_Scroll_FlameBoltGreater", "count": 2 },
+        { "id": "SpellCrafter_Scroll_FrostLock", "count": 1 },
+        { "id": "SpellCrafter_Potion_HealGreater", "count": 2 }
+      ]
+    },
+    {
+      "id": "spells-z3",
+      "name": "Smite and Ward",
+      "description": "Two scrolls of Smite, one of Darkness, a Fire Ward potion and a Battle Fury potion.",
+      "group": "Supplies", "kind": "spells", "tier": 3, "tags": ["spells"], "power": 669,
+      "items": [
+        { "id": "SpellCrafter_Scroll_Smite", "count": 2 },
+        { "id": "SpellCrafter_Scroll_Darkness", "count": 1 },
+        { "id": "SpellCrafter_Potion_FireWard", "count": 1 },
+        { "id": "SpellCrafter_Potion_BattleFury", "count": 1 }
+      ]
+    },
+    {
+      "id": "spells-z4",
+      "name": "Master's Spells",
+      "description": "Two scrolls of Grand Flame Bolt, one of Fireball, and two Grand Heal potions.",
+      "group": "Supplies", "kind": "spells", "tier": 4, "tags": ["spells"], "power": 840,
+      "items": [
+        { "id": "SpellCrafter_Scroll_FlameBoltGrand", "count": 2 },
+        { "id": "SpellCrafter_Scroll_Fireball", "count": 1 },
+        { "id": "SpellCrafter_Potion_HealGrand", "count": 2 }
+      ]
+    }
+  ]
+}

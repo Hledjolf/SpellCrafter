@@ -3,8 +3,43 @@
 // Lua cores); adapters/<game>/ is that game's plugin, on the game's own Java.
 plugins { base }
 
-val releaseVersion = "1.0.0"
-version = if (hasProperty("releaseBuild")) releaseVersion else "$releaseVersion-dev"
+val releaseVersion = "1.0.4"
+
+// ---- Dev build version (MOD-FOLDER-STANDARD.md 1.28, "Dev builds"), copied from CommandDeck's build.gradle.kts.
+// An unreleased build is <releaseVersion>+dev.<commit count>, worked out from git when the build runs; nothing is
+// stored. The commit, whether it's dirty, and the build time go in build.json inside the jar. Outside a git
+// checkout the version is <releaseVersion>+dev.
+// Dirty means uncommitted changes to tracked files, other than PLAYTEST.md (the ready step writes it); untracked
+// files (new inbox messages, say) don't count.
+val isReleaseBuild = hasProperty("releaseBuild")
+fun git(vararg args: String): String? = try {
+    val p = ProcessBuilder("git", *args).directory(rootDir).redirectErrorStream(false).start()
+    val out = p.inputStream.bufferedReader().readText().trim()
+    if (p.waitFor() == 0) out else null
+} catch (e: Exception) { null }
+val devCount = git("rev-list", "--count", "HEAD")
+val devCommit = git("rev-parse", "--short", "HEAD")
+val devDirty = git("status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude)PLAYTEST.md")
+    ?.isNotEmpty() ?: false
+version = if (isReleaseBuild) releaseVersion else if (devCount == null) "$releaseVersion+dev" else "$releaseVersion+dev.$devCount"
+extra["isReleaseBuild"] = isReleaseBuild
+extra["jarVersion"] = version.toString()
+fun jsonText(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+// The build record without its tests; the ready step adds them to the frozen copy.
+fun buildRecordText(tests: String?) = "{\"version\": ${jsonText(version.toString())}, \"commit\": ${jsonText(devCommit ?: "unknown")}, " +
+    "\"dirty\": $devDirty, \"built\": ${jsonText(java.time.OffsetDateTime.now().withNano(0).toString())}" +
+    (if (tests != null) ", \"tests\": $tests" else "") + "}\n"
+val buildRecord = tasks.register("buildRecord") {
+    description = "Writes build.json (version, commit, dirty, built) for the dev jar."
+    val out = layout.buildDirectory.dir("build-record")
+    inputs.property("version", version.toString())
+    inputs.property("commit", devCommit ?: "unknown")
+    inputs.property("dirty", devDirty)
+    outputs.dir(out)
+    onlyIf { !isReleaseBuild }
+    doLast { out.get().file("build.json").asFile.writeText(buildRecordText(null)) }
+}
+// ---- end of the dev build version block
 
 subprojects {
     version = rootProject.version

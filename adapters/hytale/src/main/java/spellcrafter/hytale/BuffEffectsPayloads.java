@@ -61,7 +61,62 @@ final class BuffEffectsPayloads implements PayloadPort {
         ApplyOptions o = new ApplyOptions(a.durationSeconds(), null, a.strength(), a.sourceId(), a.actor(), null,
                 a.suppressOnApply() ? Boolean.TRUE : null, null, messages(a.messages()));
         ApplyResult r = api.apply(a.target(), a.effect(), o);
-        return r.applied() ? Result.ok() : new Result(false, r.code(), r.message());
+        return r.applied() ? Result.ok(r.applicationId()) : new Result(false, r.code(), r.message());
+    }
+
+    private buffeffects.api.ActiveApplication find(spellcrafter.hytale.casting.Lasting.Held h) {
+        for (buffeffects.api.ActiveApplication a : api.active(h.as().target())) {
+            if (a.applicationId().equals(h.applicationId())) return a;
+        }
+        return null;
+    }
+
+    @Override
+    public Live live(spellcrafter.hytale.casting.Lasting.Held h) {
+        try {
+            if (api.has(h.as().target(), h.as().effect(), null) == null) return Live.AWAY;
+            buffeffects.api.ActiveApplication a = find(h);
+            // Refreshed by something else since: it's theirs now, and its rules are too.
+            return a != null && CALLER.equals(a.caller()) && java.util.Objects.equals(a.sourceId(), h.as().sourceId())
+                    ? Live.RUNNING : Live.GONE;
+        } catch (RuntimeException e) {
+            return Live.AWAY; // not sure: ask again at the next recheck
+        }
+    }
+
+    @Override
+    public void end(spellcrafter.hytale.casting.Lasting.Held h) {
+        api.remove(h.as().target(), buffeffects.api.Selector.application(h.applicationId()));
+    }
+
+    /**
+     * BuffEffects has no call that changes a running application, and a weaker refresh is refused, so the old one is
+     * taken off and a new one put on for the time that was left, without its {@code on_apply} look or messages. Refused
+     * when the time left is outside what the effect lets a caller set: near its end, an effect keeps its numbers.
+     */
+    @Override
+    public Result change(spellcrafter.hytale.casting.Lasting.Held h, Apply as, double longer) {
+        buffeffects.api.ActiveApplication was = find(h);
+        if (was == null) return new Result(false, "gone", "it has ended");
+        Double left = was.infinite() || was.secondsLeft() == null ? null : was.secondsLeft() + longer;
+        if (left != null && left <= 0) {
+            end(h);
+            return Result.ok();
+        }
+        ApplyOptions now = new ApplyOptions(left, null, as.strength(), as.sourceId(), as.actor(), null, Boolean.TRUE, null,
+                messages(as.messages()));
+        spellcrafter.core.editor.Effect e = describe(as.effect());
+        var b = e == null || left == null ? null : e.callerMaySet().get("duration");
+        if (b != null && ((b.min() != null && left * 1000 < b.min()) || (b.max() != null && left * 1000 > b.max()))) {
+            return new Result(false, "out_of_bounds", "it has " + left + " s left, outside what the effect lets a caller set");
+        }
+        api.remove(as.target(), buffeffects.api.Selector.application(h.applicationId()));
+        ApplyResult r = api.apply(as.target(), as.effect(), now);
+        if (r.applied()) return Result.ok(r.applicationId());
+        // Put back what was there.
+        api.apply(as.target(), as.effect(), new ApplyOptions(was.secondsLeft(), null, h.as().strength(), as.sourceId(),
+                as.actor(), null, Boolean.TRUE, null, messages(as.messages())));
+        return new Result(false, r.code(), r.message());
     }
 
     /** A payload's {@code messages}, as written, to BuffEffects' {@code MessageText}s. */
@@ -95,6 +150,15 @@ final class BuffEffectsPayloads implements PayloadPort {
             return spellcrafter.core.editor.Effect.fromDefinition(o, slash > 0 ? effect.substring(0, slash) : "");
         } catch (RuntimeException e) {
             return null;
+        }
+    }
+
+    @Override
+    public int end(String target, String effect) {
+        try {
+            return api.remove(target, buffeffects.api.Selector.effect(effect)).removed().size();
+        } catch (RuntimeException e) {
+            return 0;
         }
     }
 

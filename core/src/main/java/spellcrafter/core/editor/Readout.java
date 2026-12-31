@@ -19,16 +19,50 @@ import spellcrafter.core.power.Placement;
  * @param expected  world-controlled riders at their frequency (prices the mana)
  * @param placement grade, fight grade, what placed it, zone, cost and mana; null when unrated
  * @param optIn     the zone is above 4: "needs an operator's opt-in from 1.1"
+ * @param pace      for a spell that deals damage, its sustained damage beside the zone's sword; null otherwise
  */
 public record Readout(boolean rated, List<String> unrated, Long best, Long expected, Placement.Placed placement,
-        boolean optIn, List<String> warnings) {
+        boolean optIn, List<String> warnings, Pace pace) {
 
     public Readout {
         unrated = List.copyOf(unrated);
         warnings = List.copyOf(warnings);
     }
 
+    public Readout(boolean rated, List<String> unrated, Long best, Long expected, Placement.Placed placement,
+            boolean optIn, List<String> warnings) {
+        this(rated, unrated, best, expected, placement, optIn, warnings, null);
+    }
+
+    /**
+     * The pace rule (release-1.0.1.md 2: "spamming the spell should match DPS with spamming the sword-swing"). Damage a
+     * second, cast as fast as it can be ({@code max(cast time, cooldown)}, the cooldown running from the cast's start),
+     * against the sword of {@code zone}. Fixed billionths; {@code sustained} is null when nothing paces it (no cast time
+     * and no cooldown). {@code paceMs} is the cooldown that matches the sword: {@code max(cast time, the cycle it needs)},
+     * rounded up to a tenth of a second.
+     */
+    public record Pace(Long sustained, long sword, String zone, long paceMs, boolean over) {
+    }
+
     public static final String OPT_IN = "needs an operator's opt-in from 1.1";
+
+    /** The radius field's hint: why the grade grows faster than the radius (release-1.0.2.md 2b). */
+    public static final String BURST_HINT = "empty: no burst. A larger burst catches more creatures, and the grade counts each one";
+
+    /**
+     * The burst in words (release-1.0.2.md 2b): the creatures it's expected to catch at this radius (thousandths of a
+     * block), and at one block less while that's still a burst. The same count the grade uses.
+     */
+    public static String burstLine(long radiusMilli) {
+        String line = "Burst: catches about " + creatures(radiusMilli) + " creatures at radius " + spellcrafter.core.num.Milli.format(radiusMilli);
+        long smaller = radiusMilli - 1000;
+        return smaller > 0 ? line + " (" + creatures(smaller) + " at radius " + spellcrafter.core.num.Milli.format(smaller) + ")" : line;
+    }
+
+    private static String creatures(long radiusMilli) {
+        long tenths = spellcrafter.core.power.Fixed.round(Rater.areaTargets(Rater.fx(radiusMilli)), 1);
+        return tenths / 10 + "." + tenths % 10;
+    }
 
     /** The mana the method prices the spell at; null when unrated. */
     public Long mana() {
@@ -54,6 +88,12 @@ public record Readout(boolean rated, List<String> unrated, Long best, Long expec
                 "mana", p == null || p.mana() == null ? new Json.Null() : new Json.Num(Long.toString(p.mana())),
                 "casts_in_fight", p == null || p.castsInFight() == null ? new Json.Null()
                         : new Json.Num(Long.toString(p.castsInFight())),
+                "pace", pace == null ? new Json.Null() : JsonWriter.obj(
+                        "sustained_dps", pace.sustained() == null ? new Json.Str("unbounded") : num(pace.sustained(), 1),
+                        "sword_dps", num(pace.sword(), 1),
+                        "zone", new Json.Str(pace.zone()),
+                        "pace_cooldown", new Json.Num(spellcrafter.core.num.Milli.format(pace.paceMs())),
+                        "over", new Json.Bool(pace.over())),
                 "warnings", strs(warnings));
     }
 

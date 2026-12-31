@@ -138,6 +138,38 @@ public final class VesselAssets {
                 "Failed", JsonWriter.obj("Type", new Json.Str("Simple"))))));
     }
 
+    /** The folder of the jar's own vessel items. */
+    public static final String SHIPPED_ITEMS = "Server/Item/Items/SpellCrafter/";
+
+    /**
+     * A vessel item's document with its use holding for {@code castMs}: the step after {@code SpellCrafter_Cast_Begin}
+     * gets that {@code RunTime}, and nothing else changes. The same document when there's no such step (a potion).
+     */
+    public static Json.Obj retimed(Json.Obj item, long castMs) {
+        return (Json.Obj) retimed((Json) item, castMs);
+    }
+
+    private static Json retimed(Json j, long castMs) {
+        if (j instanceof Json.Arr a) {
+            List<Json> out = new ArrayList<>();
+            for (Json x : a.items()) out.add(retimed(x, castMs));
+            return new Json.Arr(out);
+        }
+        if (!(j instanceof Json.Obj o)) return j;
+        boolean begin = o.get("Type") instanceof Json.Str t && t.value().equals("SpellCrafter_Cast_Begin");
+        Map<String, Json> m = new LinkedHashMap<>();
+        for (Map.Entry<String, Json> e : o.members().entrySet()) {
+            if (begin && e.getKey().equals("Next") && e.getValue() instanceof Json.Obj wait) {
+                Map<String, Json> w = new LinkedHashMap<>(wait.members());
+                w.put("RunTime", num(Milli.format(castMs)));
+                m.put("Next", new Json.Obj(w));
+            } else {
+                m.put(e.getKey(), retimed(e.getValue(), castMs));
+            }
+        }
+        return new Json.Obj(m);
+    }
+
     /** A projectile or touch spell's bolt (make_assets.py's bolt configs); null for other deliveries. */
     public static Json.Obj bolt(Spell s, String school) {
         String kind = s.delivery().kind();

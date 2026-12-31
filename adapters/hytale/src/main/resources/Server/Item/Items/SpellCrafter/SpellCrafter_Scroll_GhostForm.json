@@ -1,0 +1,75 @@
+{
+  "TranslationProperties": {
+    "Name": "spellcrafter.items.SpellCrafter_Scroll_GhostForm.name",
+    "Description": "spellcrafter.items.SpellCrafter_Scroll_GhostForm.description"
+  },
+  "Categories": [
+    "Items.Tools"
+  ],
+  "Icon": "Icons/ItemsGenerated/SpellCrafter_Scroll_Cyan.png",
+  "IconProperties": {
+    "Scale": 0.735,
+    "Translation": [
+      0,
+      -7.495
+    ],
+    "Rotation": [
+      22.5,
+      45,
+      22.5
+    ]
+  },
+  "Quality": "Uncommon",
+  "Model": "Blocks/Miscellaneous/Scrolls.blockymodel",
+  "Texture": "Items/SpellCrafter/Scroll_Cyan.png",
+  "PlayerAnimationsId": "Item",
+  "MaxStack": 16,
+  "Interactions": {
+    "Secondary": {
+      "RequireNewClick": true,
+      "Interactions": [
+        {
+          "Type": "SpellCrafter_Cast_Begin",
+          "Next": {
+            "Type": "Simple",
+            "RunTime": 1.5,
+            "Next": {
+              "Type": "SpellCrafter_Cast_Complete"
+            }
+          },
+          "Failed": {
+            "Type": "Simple"
+          }
+        }
+      ]
+    }
+  },
+  "ItemSoundSetId": "ISS_Blocks_Wood",
+  "Recipe": {
+    "Input": [
+      {
+        "ItemId": "Ingredient_Fabric_Scrap_Silk",
+        "Quantity": 2
+      },
+      {
+        "ItemId": "Ingredient_Water_Essence",
+        "Quantity": 2
+      },
+      {
+        "ItemId": "Ingredient_Crystal_Cyan",
+        "Quantity": 2
+      }
+    ],
+    "OutputQuantity": 3,
+    "BenchRequirement": [
+      {
+        "Id": "Arcanebench",
+        "Type": "Crafting",
+        "Categories": [
+          "Arcane_Misc"
+        ]
+      }
+    ],
+    "TimeSeconds": 2
+  }
+}

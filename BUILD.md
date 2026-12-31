@@ -1,23 +1,25 @@
 # Building SpellCrafter
 
-You need a JDK 25, Python 3 (the build generates the item assets with it), and four files from your Hytale install
-(none is bundled):
+You need a JDK 25 and the Gradle wrapper in this repository, and three jars (none is bundled):
 
-- **Hytale's server jar** and **`Assets.zip`.** By default the build looks in the launcher's install folder:
-  `%APPDATA%\Hytale\install\release\package\game\latest\Server\HytaleServer.jar` and `...\latest\Assets.zip`.
-  The item textures are recoloured from the game's own art, read from `Assets.zip` at build time, so they're in the
-  jar but never in this repository.
-- **BuffEffects 1.0.0's jar** and **CommandDeck 1.2.0's jar**, for their APIs. By default:
-  `%APPDATA%\Hytale\UserData\Mods\BuffEffects-1.0.0.jar` and `...\Mods\CommandDeck-1.2.0.jar`.
+- **Hytale's server jar.** By default the build looks in the launcher's install folder:
+  `%APPDATA%\\Hytale\\install\\release\\package\\game\\latest\\Server\\HytaleServer.jar`.
+- **BuffEffects 1.1.1's jar** and **CommandDeck 1.4.6's jar**, for their APIs. By default:
+  `%APPDATA%\\Hytale\\UserData\\Mods\\BuffEffects-1.1.1.jar` and `...\\Mods\\CommandDeck-1.4.6.jar`.
 
 Elsewhere? Pass their paths:
 
 ```
-gradlew jar -PreleaseBuild -PhytaleServerJar=<HytaleServer.jar> -PhytaleAssetsZip=<Assets.zip> -PbuffEffectsJar=<BuffEffects jar> -PcommandDeckJar=<CommandDeck jar>
+gradlew jar -PreleaseBuild -PhytaleServerJar=<HytaleServer.jar> -PbuffEffectsJar=<BuffEffects jar> -PcommandDeckJar=<CommandDeck jar>
 ```
 
-The plugin is written to `build\mods\SpellCrafter-1.0.0.jar`. Put it in your mods folder, with BuffEffects 1.0,
-CommandDeck 1.2 and Mod Settings Manager 1.0 or later.
+**The art is withheld.** The vessels' textures and icons are recoloured from Hytale's own art, so they aren't in this
+repository (each art folder's `WITHHELD.md` lists them), and the build stops to say so. The complete mod, art and all,
+is on CurseForge. To build a jar without the art anyway, add `-PwithoutArt`: its scrolls and wands will have no
+textures.
 
-`adapters\hytale\pack\` holds the 1.0 spell pack (spells, vessels and their BuffEffects effects) that the plugin
-is generated from. `core\` is the game-agnostic engine; `adapters\hytale\` is the Hytale plugin.
+The plugin is written to `build\\mods\\SpellCrafter-1.0.4.jar`. Put it in your mods folder, with BuffEffects 1.1.1,
+CommandDeck 1.4.6 and Mod Settings Manager 1.1.1 or later.
+
+`core\\` is the game-agnostic engine; `adapters\\hytale\\` is the Hytale plugin. The spell pack, vessels and
+effects it ships are in `adapters\\hytale\\src\\main\\resources\\` (`spellcrafter\\`, `Effects\\`, `Server\\`).

@@ -233,7 +233,7 @@ public final class Evaluator {
         }
         RecheckPlan rp = new RecheckPlan(tick, interval, every);
         return new CastPlan(delivery, finalPayloads, consume, in.profile().id(), report, capped, rp,
-                spell.delivery().burst(), spell.picks());
+                spell.delivery().burst(), spell.picks(), spell.delivery().only());
     }
 
     // ------------------------------------------------------------------------------------------------- step 1

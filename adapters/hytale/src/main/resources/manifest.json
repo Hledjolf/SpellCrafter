@@ -9,5 +9,5 @@
   "Main": "spellcrafter.hytale.SpellCrafterPlugin",
   "ServerVersion": "*",
   "IncludesAssetPack": true,
-  "Dependencies": { "Hledjolf:BuffEffects": "*", "Hledjolf:CommandDeck": "*", "ModSettingsManager:ModSettingsManager": "*" }
+  "Dependencies": { "Hledjolf:BuffEffects": "*", "Hledjolf:CommandDeck": ">=1.4.6", "ModSettingsManager:ModSettingsManager": "*" }
 }

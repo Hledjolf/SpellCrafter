@@ -2,7 +2,9 @@ package spellcrafter.hytale.casting;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
+import spellcrafter.core.eval.BurstFilter;
 import spellcrafter.core.eval.Tri;
 
 /**
@@ -25,14 +27,39 @@ public final class FakeConditions implements ConditionPort {
         library = lib;
     }
 
+    public boolean hasLibrary() {
+        return library != null;
+    }
+
     @Override
     public Answer answer(String leafJson, String actor, String target) {
+        return answer(leafJson, lib -> lib.answer(leafJson, actor, target));
+    }
+
+    @Override
+    public Answer answer(String leafJson, BurstFilter.Subjects who) {
+        return answer(leafJson, lib -> lib.answer(leafJson, who));
+    }
+
+    private Answer answer(String leafJson, Function<ConditionPort, Answer> ask) {
         String type = typeOf(leafJson);
         Tri t = type == null ? null : byType.get(type);
         if (t != null) return new Answer(t, null);
         ConditionPort lib = library;
-        if (lib != null) return lib.answer(leafJson, actor, target);
+        if (lib != null) return ask.apply(lib);
         return new Answer(Tri.UNKNOWN, "the condition library isn't installed");
+    }
+
+    @Override
+    public boolean itemIs(String item, String tag) {
+        ConditionPort lib = library;
+        return lib != null && lib.itemIs(item, tag);
+    }
+
+    @Override
+    public boolean knowsRelations() {
+        ConditionPort lib = library;
+        return byType.containsKey("allied") || byType.containsKey("hostile") || (lib != null && lib.knowsRelations());
     }
 
     @Override

@@ -34,7 +34,11 @@ import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 
+import hledjolf.spellcrafter.api.CastDispatch;
+import hledjolf.spellcrafter.api.CastEvent;
+import spellcrafter.core.eval.BurstFilter;
 import spellcrafter.core.eval.CastResult;
+import spellcrafter.core.eval.Tri;
 import spellcrafter.core.eval.Resolve;
 import spellcrafter.core.model.Model.Spell;
 import spellcrafter.core.model.Model.Vessel;
@@ -57,6 +61,12 @@ public final class HytaleCasting {
     public static final String STACK_ID = "SpellCrafter_Id";
     static final double EYE = 1.6;
 
+    /**
+     * Test hook: cast listeners hear NPC casters too, with a null caster (headless scenarios cast with NPCs). Off in
+     * play, where the cast API's events are players' only (release-1.0.1.md 5a).
+     */
+    public static volatile boolean npcCastEvents;
+
     /** Test hook: where a caster aims, instead of where they look (headless NPCs look anywhere). Null in play. */
     public static volatile BiFunction<Ref<EntityStore>, ComponentAccessor<EntityStore>, Vector3d> aimHook;
 
@@ -68,6 +78,13 @@ public final class HytaleCasting {
     /** Where each caster with a cast or bolt in progress is: for the watcher and refunds. */
     private final Map<String, Tracked> tracked = new ConcurrentHashMap<>();
     private final Map<Object, World> boltWorlds = new ConcurrentHashMap<>();
+    /** Where each bolt's caster stood when the cast completed, for its cast event at landing. By flight identity. */
+    private final Map<Casting.Flight, Vector3d> launchedAt = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+
+    /** The components a cast in flight used up, for its refund. By flight identity. */
+    private final Map<Casting.Flight, List<ItemStack>> takenBy = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+    /** Casts whose effects are rechecked while they run (spell-format 11). */
+    private final spellcrafter.hytale.casting.Lasting lasting;
 
     record Tracked(World world, Ref<EntityStore> ref) {
     }
@@ -78,6 +95,18 @@ public final class HytaleCasting {
         this.payloads = payloads;
         this.bolts = new ConcurrentHashMap<>(bolts);
         this.log = log;
+        this.lasting = new spellcrafter.hytale.casting.Lasting(rules.conditions(), payloads,
+                ap -> lands(ap, ap.actor()) ? payloads.apply(ap) : null, log);
+        rules.bounds(this::bounds);
+    }
+
+    /** What an effect lets a caller set, as the core's caps on a payload; null when BuffEffects can't say. */
+    private Map<String, spellcrafter.core.eval.CastInput.Bound> bounds(String effect) {
+        spellcrafter.core.editor.Effect e = payloads.describe(effect);
+        if (e == null || e.callerMaySet().isEmpty()) return null;
+        Map<String, spellcrafter.core.eval.CastInput.Bound> out = new java.util.HashMap<>();
+        e.callerMaySet().forEach((k, b) -> out.put(k, new spellcrafter.core.eval.CastInput.Bound(b.min(), b.max())));
+        return out;
     }
 
     /** A spell's bolt config, for spells the editor saved while the server runs. */
@@ -98,8 +127,9 @@ public final class HytaleCasting {
 
     boolean begin(InteractionContext ctx) {
         Use u = use(ctx);
-        if (u == null) return false;
-        Step s = rules.begin(u.caster, u.vessel, u.chain, mana(u.cb, u.ref), now());
+        if (u == null) return gone(ctx);
+        Step s = rules.begin(u.caster, u.vessel, u.chain, mana(u.cb, u.ref), now(),
+                RuntimeAssets.castMs(u.caster.itemId()), u.cb.getExternalData().getWorld().getTick());
         if (s.first()) {
             log.accept("begin " + u.vessel.id() + " by " + u.caster.id() + " chain=" + u.chain + " sim=" + sim(ctx)
                     + ": " + describe(s.outcome()));
@@ -108,6 +138,7 @@ public final class HytaleCasting {
                 say(u.cb, u.ref, u.caster.id(), st.line());
             } else if (s.outcome() instanceof Outcome.Refused r) {
                 say(u.cb, u.ref, u.caster.id(), r.line());
+                if (r.why().equals("fizzle")) fizzled(u);
             }
         }
         return s.outcome() instanceof Outcome.Started;
@@ -125,6 +156,7 @@ public final class HytaleCasting {
                 + ": " + describe(s.outcome()));
         if (s.outcome() instanceof Outcome.Refused r) {
             say(u.cb, u.ref, u.caster.id(), r.line());
+            if (r.why().equals("fizzle")) fizzled(u);
             return false;
         }
         Outcome.Go go = (Outcome.Go) s.outcome();
@@ -133,6 +165,14 @@ public final class HytaleCasting {
             // Nothing in it can happen: say so and spend nothing, hit or miss (a missed Shadow Bolt used its scroll).
             log.accept("complete " + go.spell().id() + ": no effect of it is loaded; nothing spent");
             say(u.cb, u.ref, u.caster.id(), Line.of("spellcrafter.cast.refunded", "spell", go.spell().name()));
+            castEvent(u.cb, u.ref, go.spell(), go.vessel(), "cast", List.of(), standing(u));
+            return false;
+        }
+        // The components first: if one can't be taken after all, nothing is spent.
+        List<ItemStack> taken = take(u.cb, u.ref, go.plan());
+        if (taken == null) {
+            say(u.cb, u.ref, u.caster.id(), Line.of("spellcrafter.cast.fizzle", "spell", go.spell().name(), "reason", "missing"));
+            fizzled(u);
             return false;
         }
         // Spend: mana for a wand (read and spent in this one step: mana regenerates), the scroll otherwise.
@@ -141,15 +181,30 @@ public final class HytaleCasting {
             if (stats != null) stats.subtractStatValue(DefaultEntityStatTypes.getMana(), go.mana());
         } else if (go.vessel().kind().equals("scroll") && !useOne(ctx)) {
             log.accept("complete: couldn't use up the scroll; nothing happens");
+            give(u.cb, u.ref, taken);
             return false;
         }
-        deliver(u, go, source);
+        endOnCast(u.caster.id());
+        deliver(u, go, source, taken);
         return true;
+    }
+
+    /** Effects that end when their bearer attacks ({@code "ends_on": ["attack"]}): a cast is an attack. */
+    private volatile List<String> endOnAttack = List.of();
+
+    void endOnAttack(List<String> effects) {
+        endOnAttack = List.copyOf(effects);
+    }
+
+    /** Ends the caster's Ghost Form (and any such effect) before the cast's payloads go out (release-1.0.1.md 3). */
+    private void endOnCast(String casterId) {
+        for (String effect : endOnAttack) payloads.end(casterId, effect);
     }
 
     boolean drink(InteractionContext ctx) {
         Use u = use(ctx);
-        if (u == null || !u.vessel.kind().equals("potion")) return false;
+        if (u == null) return gone(ctx);
+        if (!u.vessel.kind().equals("potion")) return false;
         Step s = rules.drink(u.caster, u.vessel, u.chain, now());
         if (!s.first()) return s.outcome() instanceof Outcome.Go;
         log.accept("drink " + u.vessel.id() + " by " + u.caster.id() + " chain=" + u.chain + " sim=" + sim(ctx) + ": "
@@ -159,12 +214,15 @@ public final class HytaleCasting {
             return false;
         }
         Outcome.Go go = (Outcome.Go) s.outcome();
+        List<Ref<EntityStore>> affected = new ArrayList<>();
         List<PayloadPort.Result> rs = apply(u.cb, u.ref, go.spell().id(), go.plan(), u.ref, u.caster.id(),
-                "item:" + u.caster.itemId(), position(u.cb, u.ref));
+                "item:" + u.caster.itemId(), position(u.cb, u.ref), affected, go.asked());
+        castEvent(u.cb, u.ref, go.spell(), go.vessel(), "cast", affected, standing(u));
         if (PayloadPort.refund(rs)) {
             say(u.cb, u.ref, u.caster.id(), Line.of("spellcrafter.cast.refunded", "spell", go.spell().name()));
             return false;
         }
+        take(u.cb, u.ref, go.plan());
         useOne(ctx);
         return true;
     }
@@ -202,13 +260,22 @@ public final class HytaleCasting {
         String targetId = uuid(cb, target);
         log.accept((hit ? "hit " : "miss ") + f.spell().id() + " by " + casterId + (hit ? " on " + targetId : "")
                 + " sim=" + sim(ctx));
+        Vector3d stood = launchedAt.remove(f);
+        List<ItemStack> taken = takenBy.remove(f);
         // A bolt bursts where it lands, on an entity or a block (7b); without a burst, a block hit does nothing.
-        if ((!hit || targetId == null) && f.plan().burst() == null) return;
+        Casting.Asked asked = rules.reached(f.asked(), f.plan(), casterId, targetId);
+        CastResult.CastPlan plan = (CastResult.CastPlan) asked.result();
+        if ((!hit || targetId == null) && plan.burst() == null) {
+            castEvent(cb, owner, f.spell(), f.vessel(), "cast", List.of(), stood);
+            return;
+        }
         Vector3d at = position(cb, ctx.getEntity()); // the bolt itself, before RemoveEntity
         if (at == null && target != null) at = position(cb, target);
-        List<PayloadPort.Result> rs = apply(cb, owner, f.spell().id(), f.plan(), hit ? target : null, casterId,
-                f.sourceId(), at);
-        if (PayloadPort.refund(rs)) refund(cb, owner, casterId, f.spell().name(), f.mana(), f.vessel());
+        List<Ref<EntityStore>> affected = new ArrayList<>();
+        List<PayloadPort.Result> rs = apply(cb, owner, f.spell().id(), plan, hit ? target : null, casterId,
+                f.sourceId(), at, affected, asked.in());
+        castEvent(cb, owner, f.spell(), f.vessel(), "cast", affected, stood);
+        if (PayloadPort.refund(rs)) refund(cb, owner, casterId, f.spell().name(), f.mana(), f.vessel(), taken);
     }
 
     /** False when every payload names an effect its provider is sure it hasn't loaded. */
@@ -225,26 +292,35 @@ public final class HytaleCasting {
 
     // ------------------------------------------------------------------------------------------------ delivery
 
-    private void deliver(Use u, Outcome.Go go, String source) {
+    private void deliver(Use u, Outcome.Go go, String source, List<ItemStack> taken) {
         CastResult.Planned d = go.plan().delivery();
         switch (d.op()) {
             case "self" -> {
+                List<Ref<EntityStore>> affected = new ArrayList<>();
                 List<PayloadPort.Result> rs = apply(u.cb, u.ref, go.spell().id(), go.plan(), u.ref, u.caster.id(),
-                        source, position(u.cb, u.ref));
-                if (PayloadPort.refund(rs)) refund(u.cb, u.ref, u.caster.id(), go.spell().name(), go.mana(), go.vessel());
+                        source, position(u.cb, u.ref), affected, go.asked());
+                castEvent(u.cb, u.ref, go.spell(), go.vessel(), "cast", affected, standing(u));
+                if (PayloadPort.refund(rs)) refund(u.cb, u.ref, u.caster.id(), go.spell().name(), go.mana(), go.vessel(), taken);
             }
-            case "projectile", "touch" -> launch(u, go, source, d);
-            default -> log.accept("delivery " + d.op() + " isn't in 1.0; nothing happens");
+            case "projectile", "touch" -> {
+                if (!launch(u, go, source, d, taken)) castEvent(u.cb, u.ref, go.spell(), go.vessel(), "cast", List.of(), standing(u));
+            }
+            default -> {
+                log.accept("delivery " + d.op() + " isn't in 1.0; nothing happens");
+                castEvent(u.cb, u.ref, go.spell(), go.vessel(), "cast", List.of(), standing(u));
+            }
         }
     }
 
-    private void launch(Use u, Outcome.Go go, String source, CastResult.Planned d) {
+    /** Launches the bolt; false if it couldn't be (the cast then has its event at once, with nobody affected). */
+    private boolean launch(Use u, Outcome.Go go, String source, CastResult.Planned d,
+            List<ItemStack> taken) {
         String cfgId = bolts.get(go.spell().id());
         ProjectileConfig cfg = cfgId == null ? null : ProjectileConfig.getAssetMap().getAsset(cfgId);
         TransformComponent t = u.cb.getComponent(u.ref, TransformComponent.getComponentType());
         if (cfg == null || t == null) {
             log.accept("launch failed: config " + cfgId + "=" + (cfg != null) + " transform=" + (t != null));
-            return;
+            return false;
         }
         Vector3d from = new Vector3d(t.getPosition()).add(0, EYE, 0);
         Vector3d dir = null;
@@ -258,44 +334,102 @@ public final class HytaleCasting {
         }
         if (dir == null) {
             log.accept("launch failed: no look direction");
-            return;
+            return false;
         }
         from.add(new Vector3d(dir).mul(0.8)); // ahead of the caster, so the bolt doesn't hit them
         Ref<EntityStore> bolt = ProjectileModule.get().spawnProjectile(u.ref, u.cb, cfg, from, dir);
         long speedMilli = d.op().equals("touch") ? 15_000 : 30_000;
         long life = Casting.lifetimeMs(d, speedMilli);
         Casting.Flight f = new Casting.Flight(u.caster.id(), go.spell(), go.vessel(), go.plan(), go.mana(), source,
-                now() + life);
+                now() + life, go.asked());
         Object handle = bolt != null ? bolt : new Object();
+        launchedAt.put(f, standing(u));
+        if (!taken.isEmpty()) takenBy.put(f, taken);
         rules.launched(f, handle);
         boltWorlds.put(handle, u.cb.getExternalData().getWorld());
         log.accept("launch " + cfgId + " by " + u.caster.id() + " life=" + life + "ms bolt=" + (bolt != null));
+        return true;
+    }
+
+    // ------------------------------------------------------------------------------------------------ cast events
+
+    /** Where the caster stands now (at completion). */
+    private static Vector3d standing(Use u) {
+        return new Vector3d(u.caster.x(), u.caster.y(), u.caster.z());
+    }
+
+    private void fizzled(Use u) {
+        Spell s = content.spell(u.vessel.spell());
+        if (s != null) castEvent(u.cb, u.ref, s, u.vessel, "fizzled", List.of(), standing(u));
+    }
+
+    /**
+     * Tells the cast API's listeners (release-1.0.1.md 5a). Players only, unless the test hook is on. Always logged
+     * as {@code cast event <spell> <result> vessel=<kind> affected=<n> ...}, for headless checks.
+     */
+    private void castEvent(ComponentAccessor<EntityStore> a, Ref<EntityStore> casterRef, Spell s, Vessel v, String result,
+            List<Ref<EntityStore>> affected, Vector3d at) {
+        try {
+            PlayerRef pr = casterRef == null || !casterRef.isValid() ? null : a.getComponent(casterRef, PlayerRef.getComponentType());
+            World w = a.getExternalData() == null ? null : a.getExternalData().getWorld();
+            Vector3d where = at != null ? at : position(a, casterRef);
+            CastEvent e = new CastEvent(pr, s.id(), s.categories(), content.groupsOf(s), v.kind(), result, affected,
+                    w == null ? "" : w.getName(), where == null ? new Vector3d() : where);
+            int heard = pr != null || npcCastEvents ? CastDispatch.fire(e, log) : 0;
+            SpellCrafterPlugin sc = SpellCrafterPlugin.get();
+            String by = pr != null ? pr.getUuid().toString() : npcCastEvents ? uuid(a, casterRef) : null;
+            if (sc != null && by != null && result.equals("cast")) sc.spellCast(by, s.id());
+            log.accept("cast event " + s.id() + " " + result + " vessel=" + v.kind() + " affected=" + affected.size()
+                    + " groups=" + e.groups() + " player=" + (pr != null) + " listeners=" + heard);
+        } catch (RuntimeException x) {
+            log.accept("cast event for " + s.id() + " failed: " + x); // never stops the cast
+        }
     }
 
     /**
      * Resolves the cast (spell-format 7b) and applies it: the burst's entities around {@code centre} (nearest first,
      * filtered by {@code affects}), one seed per cast from the game's random source (logged, so the cast replays),
-     * then each application through the payload port.
+     * then each application through the payload port. {@code affected} gets everyone a payload was applied to and its
+     * provider accepted, once each. {@code asked} is what the plan was evaluated from, for its rechecks.
      */
     private List<PayloadPort.Result> apply(ComponentAccessor<EntityStore> a, Ref<EntityStore> casterRef, String spellId,
-            CastResult.CastPlan plan, Ref<EntityStore> struck, String actor, String source, Vector3d centre) {
+            CastResult.CastPlan plan, Ref<EntityStore> struck, String actor, String source, Vector3d centre,
+            List<Ref<EntityStore>> affected, spellcrafter.core.eval.CastInput asked) {
         String struckId = uuid(a, struck);
+        Map<String, Ref<EntityStore>> refs = new java.util.HashMap<>();
+        if (struckId != null) refs.put(struckId, struck);
+        String casterUuid = uuid(a, casterRef);
+        if (casterUuid != null) refs.put(casterUuid, casterRef);
         List<Resolve.Caught> caught = plan.burst() == null || centre == null ? List.of()
-                : Bursts.caught(a, casterRef, struck, centre, plan, content.options() == null ? null : content.options().playerHits(), log);
+                : Bursts.caught(a, casterRef, struck, centre, plan, content.options() == null ? null : content.options().playerHits(), log, refs, rules.conditions());
         long seed = java.util.concurrent.ThreadLocalRandom.current().nextLong(1, 1L << 32);
         Resolve.Resolution res = Resolve.resolve(plan, actor, struckId, caught, seed, serverCaps());
         log.accept("resolve seed=" + res.seed() + " entities=" + res.entities().size() + " applications="
                 + res.applications().size() + (res.capped().isEmpty() ? "" : " capped=" + res.capped().size()));
         List<PayloadPort.Result> out = new ArrayList<>();
-        for (PayloadPort.Apply ap : Casting.applications(res, actor, source)) {
+        List<spellcrafter.hytale.casting.Lasting.Held> held = new ArrayList<>();
+        List<PayloadPort.Apply> aps = Casting.applications(res, actor, source);
+        for (int i = 0; i < aps.size(); i++) {
+            PayloadPort.Apply ap = aps.get(i);
+            if (!lands(ap, actor)) {
+                log.accept("payload " + ap.effect() + " on " + ap.target() + ": harmful, and the target is a noncombatant");
+                continue;
+            }
             PayloadPort.Result r = payloads.apply(ap);
             out.add(r);
+            if (r.applied() && r.applicationId() != null) {
+                held.add(new spellcrafter.hytale.casting.Lasting.Held(res.applications().get(i).payload().id(), ap, r.applicationId()));
+            }
+            Ref<EntityStore> who = r.applied() ? refs.get(ap.target()) : null;
+            if (who != null && !affected.contains(who)) affected.add(who);
             // A refusal that shows a spell needing adjustment goes in the log (commands-settings.md section 4).
             if (!r.applied() && ActionLog.logged(r.code())) {
                 actionLog.write("refused", "spell", spellId, "caster", actor, "target", ap.target(), "effect", ap.effect(),
                         "code", r.code());
             }
         }
+        lasting.track(new spellcrafter.hytale.casting.Lasting.Cast(a.getExternalData().getWorld(), spellId, actor, struckId,
+                caught, seed, source, serverCaps(), asked, plan, held), now());
         if (rules.debugging(actor)) {
             int applied = 0;
             for (PayloadPort.Result r : out) if (r.applied()) applied++;
@@ -307,6 +441,17 @@ public final class HytaleCasting {
                     "report", rep.length() == 0 ? "-" : rep.toString()));
         }
         return out;
+    }
+
+    /** Whether {@code ap} lands: a harmful effect never does on a target CommandDeck calls a noncombatant. */
+    private boolean lands(PayloadPort.Apply ap, String actor) {
+        if (ap.effect() == null || ap.target() == null) return true;
+        spellcrafter.core.editor.Effect e = payloads.describe(ap.effect());
+        if (e == null || !e.harmful()) return true;
+        var conditions = rules.conditions();
+        Tri nc = conditions == null || !conditions.knowsRelations() ? Tri.UNKNOWN
+                : conditions.answer(BurstFilter.NONCOMBATANT_LEAF, actor, ap.target()).value();
+        return BurstFilter.lands(true, nc);
     }
 
     private ActionLog actionLog = new ActionLog(null, null);
@@ -325,10 +470,11 @@ public final class HytaleCasting {
         boolean self = s.delivery().kind().equals("self");
         Ref<EntityStore> struck = self ? casterRef : target;
         if (struck == null) return "no_target";
-        CastResult r = rules.evaluateNow(s, c, uuid(a, struck));
+        Casting.Asked asked = rules.evaluateNow(s, c, uuid(a, struck));
+        CastResult r = asked.result();
         if (!(r instanceof CastResult.CastPlan plan)) return "not cast: " + r.getClass().getSimpleName();
         List<PayloadPort.Result> rs = apply(a, casterRef, s.id(), plan, struck, c.id(), "command:/spell cast",
-                position(a, struck));
+                position(a, struck), new ArrayList<>(), asked.in());
         int ok = 0;
         for (PayloadPort.Result x : rs) if (x.applied()) ok++;
         return ok + "/" + rs.size() + " applied";
@@ -345,10 +491,45 @@ public final class HytaleCasting {
         return t == null ? null : new Vector3d(t.getPosition());
     }
 
-    /** Every payload refused by a cap: give the mana or the scroll back (release-1.0.md 4a). */
+    /**
+     * Takes the plan's used-up components (spell-format 7) from everything the caster carries, or none of them: null
+     * when they aren't all there after all. The core has already checked them, in this same step.
+     */
+    private List<ItemStack> take(ComponentAccessor<EntityStore> a, Ref<EntityStore> ref, CastResult.CastPlan plan) {
+        List<ItemStack> taken = new ArrayList<>();
+        if (plan.consume().isEmpty()) return taken;
+        ItemContainer c = InventoryComponent.getCombined(a, ref, InventoryComponent.EVERYTHING);
+        for (var x : plan.consume()) {
+            int need = (int) x.count();
+            for (short i = 0; c != null && i < c.getCapacity() && need > 0; i++) {
+                ItemStack s = c.getItemStack(i);
+                if (ItemStack.isEmpty(s)) continue;
+                String id = "hytale:" + s.getItemId();
+                if (x.item() != null ? !x.item().equals(id) : !rules.conditions().itemIs(id, x.tag())) continue;
+                int n = Math.min(need, s.getQuantity());
+                if (!c.removeItemStackFromSlot(i, n).succeeded()) continue;
+                taken.add(s.withQuantity(n));
+                need -= n;
+            }
+            if (need > 0) {
+                log.accept("component " + x.id() + ": " + need + " short when taking it; nothing spent");
+                give(a, ref, taken);
+                return null;
+            }
+        }
+        log.accept("components taken: " + taken);
+        return taken;
+    }
+
+    private static void give(ComponentAccessor<EntityStore> a, Ref<EntityStore> ref, List<ItemStack> stacks) {
+        for (ItemStack s : stacks) Player.giveItem(s, ref, a);
+    }
+
+    /** Every payload refused by a cap: give the mana or the scroll, and the components, back (release-1.0.md 4a). */
     private void refund(ComponentAccessor<EntityStore> a, Ref<EntityStore> ref, String casterId, String spell, long mana,
-            Vessel v) {
+            Vessel v, List<ItemStack> taken) {
         if (ref == null || !ref.isValid()) return;
+        if (taken != null) give(a, ref, taken);
         if (mana > 0) {
             EntityStatMap stats = a.getComponent(ref, EntityStatMap.getComponentType());
             if (stats != null) stats.addStatValue(DefaultEntityStatTypes.getMana(), mana);
@@ -363,31 +544,41 @@ public final class HytaleCasting {
     /** Runs on each world's thread: interrupts casts whose caster moved or swapped items, and ends spent bolts. */
     void tick(World w) {
         Store<EntityStore> store = w.getEntityStore().getStore();
-        long now = now();
         for (Casting.Interrupt i : rules.watch(id -> {
             Tracked t = tracked.get(id);
             return t != null && t.world() == w;
         }, id -> {
             Tracked t = tracked.get(id);
             return t == null || !t.ref().isValid() ? null : caster(store, t.ref(), null);
-        }, now)) {
+        }, w.getTick())) {
             Tracked t = tracked.get(i.casterId());
             if (t != null) say(store, t.ref(), i.casterId(), i.line());
         }
+        lasting.tick(w, now());
         tracked.entrySet().removeIf(e -> e.getValue().world() == w && !rules.casting(e.getKey())
                 && !e.getValue().ref().isValid());
     }
 
     /** Bolts past their lifetime: removed from their world (a miss). Called from the tick thread. */
     void expireBolts() {
-        for (Object handle : rules.expired(now())) {
+        lasting.keepWorlds(w -> ((World) w).isAlive());
+        for (Casting.Spent spent : rules.spent(now())) {
+            Object handle = spent.handle();
             World w = boltWorlds.remove(handle);
-            if (w == null || !(handle instanceof Ref<?> r)) continue;
-            @SuppressWarnings("unchecked")
-            Ref<EntityStore> ref = (Ref<EntityStore>) r;
+            Vector3d stood = launchedAt.remove(spent.flight());
+            takenBy.remove(spent.flight());
+            if (w == null) continue;
             w.execute(() -> {
-                if (ref.isValid()) w.getEntityStore().getStore().removeEntity(ref, RemoveReason.REMOVE);
+                Store<EntityStore> store = w.getEntityStore().getStore();
+                if (handle instanceof Ref<?> r && r.isValid()) {
+                    @SuppressWarnings("unchecked")
+                    Ref<EntityStore> ref = (Ref<EntityStore>) r;
+                    store.removeEntity(ref, RemoveReason.REMOVE);
+                }
                 log.accept("bolt expired: a miss");
+                Tracked t = tracked.get(spent.flight().casterId());
+                Casting.Flight f = spent.flight();
+                castEvent(store, t == null ? null : t.ref(), f.spell(), f.vessel(), "cast", List.of(), stood);
             });
         }
     }
@@ -443,6 +634,31 @@ public final class HytaleCasting {
     private static String chainKey(InteractionContext ctx, String casterId) {
         return casterId + "@" + Integer.toHexString(System.identityHashCode(ctx.getChain()));
     }
+
+    /**
+     * A vessel of a spell deleted from the default pack (release-1.0.2.md 2d): its item is still in the hand, but no
+     * vessel has it. Says so once per use, on whichever run of the step comes first: an NPC's chain runs it simulated
+     * and then for real, but a player's runs here only once, not simulated (the playtest of 2026-12-06: the scroll did
+     * nothing, when this waited for the simulated run). Always false: nothing is cast.
+     */
+    private boolean gone(InteractionContext ctx) {
+        ItemStack held = ctx.getHeldItem();
+        var cb = ctx.getCommandBuffer();
+        Ref<EntityStore> ref = ctx.getEntity();
+        if (held == null || cb == null || ref == null || !ref.isValid()) return false;
+        String item = held.getItemId();
+        if (item == null || !item.startsWith("SpellCrafter_Default_") || content.vesselForItem(item) != null) return false;
+        String caster = String.valueOf(uuid(cb, ref));
+        String chain = chainKey(ctx, caster);
+        if (!chain.equals(goneTold.put(caster, chain))) {
+            log.accept("gone " + item + " by " + caster + " chain=" + chain + " sim=" + sim(ctx));
+            say(cb, ref, caster, Line.of("spellcrafter.cast.gone"));
+        }
+        return false;
+    }
+
+    /** Each caster's last chain told that its spell is gone, so a step's second run doesn't say it twice. */
+    private final Map<String, String> goneTold = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static String sim(InteractionContext ctx) {
         var e = ctx.getEntry();

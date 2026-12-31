@@ -44,6 +44,8 @@ public final class SpellCrafterPlugin extends JavaPlugin {
     static final String PREFIX = "[SpellCrafter] ";
     static final long TICK_MS = 100;
     static final String DATA = "spellcrafter/";
+    /** SpellCrafter's own mod id: its pack comes from {@link #DATA}, never from {@link PackDiscovery}. */
+    static final String MOD_ID = "Hledjolf:SpellCrafter";
 
     private static volatile SpellCrafterPlugin instance;
 
@@ -125,6 +127,7 @@ public final class SpellCrafterPlugin extends JavaPlugin {
         rules = new Casting(content, conditions, this::log);
         casting = new HytaleCasting(rules, content, payloads, bolts(), this::log);
         casting.actionLog(actionLog);
+        casting.endOnAttack(endsOnAttack());
         getCommandRegistry().registerCommand(new SpellCommand(this));
         // Editor-saved items' names live only on the clients (RuntimeAssets.lang): give them to each player who joins.
         getEventRegistry().registerGlobal(com.hypixel.hytale.server.core.event.events.player.PlayerReadyEvent.class, e -> {
@@ -138,6 +141,10 @@ public final class SpellCrafterPlugin extends JavaPlugin {
             }
         });
         instance = this;
+        // The cast API (hledjolf.spellcrafter.api 1.0, release-1.0.1.md 5a), published here as QuestGenerator's is.
+        hledjolf.spellcrafter.api.CastDispatch.publish();
+        log("cast API " + hledjolf.spellcrafter.api.SpellCrafterApi.apiVersion() + " published: "
+                + hledjolf.spellcrafter.api.SpellCrafterApi.capabilities());
     }
 
     @Override
@@ -145,9 +152,17 @@ public final class SpellCrafterPlugin extends JavaPlugin {
         // CommandDeck's condition library starts in its setup, so it's there (or not) by now.
         conditions.useLibrary(LibraryConditions.find(this::log));
         log("conditions: " + conditions.name());
+        if (conditions.hasLibrary()) EditorConditions.register(editors, this::log);
         // BuffEffects publishes its API in its setup, likewise.
         payloads.useProvider(BuffEffectsPayloads.find(this::log));
         log("payloads: " + payloads.name());
+        // Every mod is loaded by now: if setup's scan missed a mod's spell pack, read the packs again.
+        if (!PackDiscovery.scan(MOD_ID, s -> { }).names().equals(modPacks)) {
+            log("more mods' spell packs since setup: reloading");
+            reload();
+        }
+        started = true;
+        warnAbout(content);
         scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "spellcrafter-tick");
             t.setDaemon(true);
@@ -173,6 +188,8 @@ public final class SpellCrafterPlugin extends JavaPlugin {
         Thread t = new Thread(() -> {
             try {
                 editors.registerDefaultAssets();
+                editors.refreshOverrideNames();
+                editors.retimeItems();
             } catch (RuntimeException e) {
                 log("couldn't register the default pack's items: " + e);
             }
@@ -206,14 +223,45 @@ public final class SpellCrafterPlugin extends JavaPlugin {
         return editors.registerDefaultAssets();
     }
 
+    /** For headless scenarios: keeps a window's draft for a (player's) id, as its page does after each event. */
+    public void noteDraft(String id, spellcrafter.core.window.WindowModel m, boolean saved) {
+        synchronized (m) {
+            editors.note(id, m, saved);
+        }
+    }
+
+    /** A player cast a spell from a vessel: their own new spell counts as tried ({@code spellcrafter.built}). */
+    void spellCast(String playerId, String spell) {
+        if (editors.built().cast(playerId, spell) && scheduler != null) scheduler.execute(editors.built()::write);
+    }
+
     /** The default pack's spells file (the editor saves there). */
     public Path defaultSpellsFile() {
         return editors.pack().spellsFile();
     }
 
+    /** For headless scenarios: the plugin's data folder (the server's {@code overrides/} are below it). */
+    public Path dataDirectory() {
+        return getDataDirectory();
+    }
+
+    /** For headless scenarios: {@code /spell reload} without a command sender. Returns what changed. */
+    public List<String> reloadContent() {
+        return reload();
+    }
+
     /** A text resource of the jar's {@code spellcrafter/} folder, or "" if there's none. */
     String resource(String name) {
         return source(name).text();
+    }
+
+    /** A text file of the jar by its full path, or "" if there's none. */
+    String jarText(String path) {
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream(path)) {
+            return in == null ? "" : new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     /** Whether the jar holds a resource at this path (for run-time items' art). */
@@ -223,6 +271,7 @@ public final class SpellCrafterPlugin extends JavaPlugin {
 
     @Override
     protected void shutdown() {
+        hledjolf.spellcrafter.api.CastDispatch.withdraw();
         if (scheduler != null) scheduler.shutdownNow();
         instance = null;
     }
@@ -248,20 +297,52 @@ public final class SpellCrafterPlugin extends JavaPlugin {
         return actionLog;
     }
 
+    /** The other mods' pack files the last load found, so start() can tell whether a later scan finds more. */
+    private List<String> modPacks = List.of();
+
     private Content loadContent(Settings o) {
-        // The 1.0 pack from the jar, then the default pack the editor saves into (the data folder).
+        // The 1.0 pack from the jar, then every other mod's (PackDiscovery), then the default pack the editor saves
+        // into (the data folder).
         List<Content.Source> packs = new ArrayList<>(List.of(source("spellcrafter-1.0.spells.json")));
         List<Content.Source> vessels = new ArrayList<>(List.of(source("spellcrafter-1.0.vessels.json")));
+        PackDiscovery mods = PackDiscovery.scan(MOD_ID, this::log);
+        packs.addAll(mods.spells);
+        vessels.addAll(mods.vessels);
+        modPacks = mods.names();
+        List<Content.Source> overSpells = List.of();
+        List<Content.Source> overVessels = List.of();
         if (editors != null) {
             packs.addAll(editors.pack().spellSources());
             vessels.addAll(editors.pack().vesselSources());
+            overSpells = editors.pack().overrideSources("spells");
+            overVessels = editors.pack().overrideSources("vessels");
         }
-        Content c = Content.load(source("hytale.profile.json"), packs, vessels, o.disabledPacks());
-        for (String p : c.problems()) log("refused: " + p);
-        for (String m : c.disabledPacks()) log("spell pack of " + m + " is off (DisabledPacks)");
+        Content c = Content.load(source("hytale.profile.json"), packs, vessels, overSpells, overVessels, o.disabledPacks());
+        for (String p : c.problems()) log("load: " + p);
+        for (String n : c.notices()) log(n);
+        if (started) warnAbout(c);
         log("loaded " + c.spells().size() + " spells and " + c.vessels().size() + " vessels"
                 + (c.problems().isEmpty() ? "" : " (" + c.problems().size() + " problems above)"));
         return c;
+    }
+
+    /** Whether start() has attached the other mods' APIs: the warnings about loaded spells need their answers. */
+    private volatile boolean started;
+
+    /**
+     * Logs what's legal in the loaded spells but probably a slip, as other mods' APIs answer: a harmful area payload
+     * on an allies burst (it could be a sacrifice spell). At boot the packs load before those APIs are attached, so
+     * start() asks then; every later load asks at once.
+     */
+    private void warnAbout(Content c) {
+        for (var s : c.spells().values()) {
+            for (String p : spellcrafter.core.eval.BurstFilter.harmfulOnAllies(s, id -> {
+                spellcrafter.core.editor.Effect e = payloads.describe(id);
+                return e == null ? null : e.harmful();
+            })) {
+                log("load: " + s.id() + ": warning " + spellcrafter.core.eval.BurstFilter.harmfulOnAlliesWarning(p));
+            }
+        }
     }
 
     private Path configFile() {
@@ -308,7 +389,22 @@ public final class SpellCrafterPlugin extends JavaPlugin {
         content.replaceWith(fresh);
         content.options(now);
         options = now;
+        editors.refreshOverrideNames();
+        if (started) retimeItemsSoon();
         return changes;
+    }
+
+    /** The items' cast times, on a thread of its own: a reload may run on a world's thread, where loading assets hangs. */
+    private void retimeItemsSoon() {
+        Thread t = new Thread(() -> {
+            try {
+                editors.retimeItems();
+            } catch (RuntimeException e) {
+                log("couldn't give the items their cast times: " + e);
+            }
+        }, "spellcrafter-item-times");
+        t.setDaemon(true);
+        t.start();
     }
 
     /**
@@ -337,6 +433,20 @@ public final class SpellCrafterPlugin extends JavaPlugin {
         } else {
             log("hytale-assets.json is missing: no bolts");
         }
+        return out;
+    }
+
+    /**
+     * The effects that end when their bearer attacks, from the generated hytale-assets.json ({@code ends_on_attack}):
+     * the sidecar's {@code "ends_on": ["attack"]}, which the build strips until BuffEffects reads it (SC-D029).
+     */
+    private List<String> endsOnAttack() {
+        List<String> out = new java.util.ArrayList<>();
+        Parsed<Json> p = Formats.json(source("hytale-assets.json").text());
+        if (p instanceof Parsed.Ok<Json> ok && ok.value() instanceof Json.Obj o && o.get("ends_on_attack") instanceof Json.Arr a) {
+            for (Json j : a.items()) if (j instanceof Json.Str s) out.add(s.value());
+        }
+        log("ends on attack: " + (out.isEmpty() ? "none" : String.join(", ", out)));
         return out;
     }
 }

@@ -58,7 +58,7 @@ public final class Formats {
             "provenance", "cost", "bindings", "uses", "picks");
     /** Deliveries that can burst (section 7b): a projectile where it lands, a touch at the target, self around the caster. */
     private static final Set<String> BURST_KINDS = Set.of("projectile", "touch", "self");
-    private static final Set<String> AFFECTS = Set.of("others", "all", "enemies");
+    private static final Set<String> AFFECTS = Set.of("others", "all", "enemies", "allies", "other_allies");
     private static final Set<String> TARGETS = Set.of("target", "caster", "area");
     private static final Set<String> DELIVERY_KINDS = Set.of("self", "touch", "projectile", "area", "aura", "placed");
     private static final Set<String> RIDER_KEYS = Set.of("id", "when", "plus", "bonus_pct", "more_pct", "add",
@@ -317,15 +317,17 @@ public final class Formats {
             Map<String, Long> params = d.has("params") ? c.milliMap(d.get("params"), Check.at(dp, "params"))
                     : new LinkedHashMap<>();
             String burst = null;
+            Condition only = null;
             if (d.has("burst")) {
                 String bp = Check.at(dp, "burst");
                 Json.Obj b = c.obj(d.get("burst"), bp);
                 if (b != null) {
-                    c.keys(b, bp, Set.of("affects"));
+                    c.keys(b, bp, Set.of("affects", "only"));
                     burst = b.has("affects") ? c.str(b.get("affects"), Check.at(bp, "affects")) : "others";
                     if (burst != null && !AFFECTS.contains(burst)) {
-                        c.add("invalid", Check.at(bp, "affects"), "a burst affects \"others\", \"all\" or \"enemies\"");
+                        c.add("invalid", Check.at(bp, "affects"), "a burst affects \"others\", \"all\", \"enemies\", \"allies\" or \"other_allies\"");
                     }
+                    if (b.has("only")) only = condition(b.get("only"), Check.at(bp, "only"), opt, c);
                 }
                 if (kind != null && !BURST_KINDS.contains(kind)) {
                     c.add("invalid", bp, "only a projectile, touch or self delivery can burst");
@@ -336,7 +338,7 @@ public final class Formats {
             } else if (params.containsKey("burst.radius")) {
                 c.add("invalid", Check.at(Check.at(dp, "params"), "burst.radius"), "burst.radius without a burst");
             }
-            delivery = new Delivery(kind, params, burst);
+            delivery = new Delivery(kind, params, burst, only);
         }
 
         List<Component> components = new ArrayList<>();
@@ -788,7 +790,7 @@ public final class Formats {
             String cycle = findCycle(out.get(i).id(), byId, state, path);
             if (cycle != null) {
                 c.add("group_cycle", Check.at(Check.at(base, indexOf(out, cycle)), "include"),
-                        "groups include each other: " + String.join(" → ", cycleText(path, cycle)));
+                        "groups include each other: " + String.join(" -> ", cycleText(path, cycle)));
                 break;
             }
         }
@@ -1053,6 +1055,201 @@ public final class Formats {
         if (!o.has(key)) return false;
         Boolean b = c.bool(o.get(key), Check.at(p, key));
         return b != null && b;
+    }
+
+    // ------------------------------------------------------------------------------------------------- loading
+
+    /**
+     * What a server load keeps from one file (release-1.0.1.md 7): the entries that read cleanly, the problems of the
+     * entries it skipped, and the warnings of those it kept. {@code disabled} holds the ids an override file switches
+     * off ({@code { "id", "disabled": true }}); it's empty for a mod's own pack.
+     */
+    public record Loaded<T>(T value, List<String> disabled, List<Problem> skipped, List<Problem> warnings) {
+        public Loaded {
+            disabled = List.copyOf(disabled);
+            skipped = List.copyOf(skipped);
+            warnings = List.copyOf(warnings);
+        }
+    }
+
+    /**
+     * A spells file as a server loads it: a bad spell, group or circumstance skips only itself. The whole file is
+     * {@link Parsed.Invalid} only when it can't be read: not an object, a wrong or unknown-major {@code format} line,
+     * or no valid {@code mod.id}. {@code override}: entries may be {@code { "id", "disabled": true }}.
+     * {@link #pack} stays strict: the editor saves only a file that's valid throughout.
+     */
+    public static Parsed<Loaded<Pack>> loadPack(Json doc, Options opt, boolean override) {
+        Check file = new Check();
+        Json.Obj o = file.obj(doc, "");
+        if (o == null) return result(null, file);
+        String version = format(o, "", "spellcrafter.spells", true, file);
+        String modId = modId(o, file);
+        if (!file.ok()) return result(null, file);
+        Check soft = new Check();
+        soft.keys(o, "", Set.of("format", "format_version", "mod", "game", "note", "spells", "groups", "circumstances"));
+        soft.keys((Json.Obj) o.get("mod"), "/mod", Set.of("id", "name", "version"));
+        String game = o.has("game") ? soft.str(o.get("game"), "/game") : null;
+        if (o.has("note")) soft.str(o.get("note"), "/note");
+        List<String> disabled = new ArrayList<>();
+        List<Spell> spells = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        List<Json> items = soft.arr(soft.req(o, "spells", ""), "/spells");
+        for (int i = 0; items != null && i < items.size(); i++) {
+            String p = Check.at("/spells", i);
+            Check e = new Check();
+            if (!override && items.get(i) instanceof Json.Obj d && d.has("disabled") && d.members().size() <= 2) {
+                e.add("override_only", Check.at(p, "disabled"),
+                        "{ \"id\", \"disabled\": true } switches a spell off only in a server override file");
+                keep(e, soft);
+                continue;
+            }
+            String off = override ? disabledEntry(items.get(i), p, e) : null;
+            if (off != null) {
+                if (e.ok()) inMod(off, modId, p, e);
+                if (e.ok() && !seen.add(off)) e.add("duplicate_id", p + "/id", "spell \"" + off + "\" appears twice");
+                if (keep(e, soft)) disabled.add(off);
+                continue;
+            }
+            Spell s = spell(items.get(i), p, opt, e, true);
+            if (s != null && !seen.add(s.id())) e.add("duplicate_id", p + "/id", "spell \"" + s.id() + "\" appears twice");
+            if (s != null) inMod(s.id(), modId, p, e);
+            if (keep(e, soft) && s != null) spells.add(s);
+        }
+        List<Group> groups = new ArrayList<>();
+        if (o.has("groups")) {
+            List<Json> gs = soft.arr(o.get("groups"), "/groups");
+            if (gs != null) groups = loadGroups(gs, modId, opt, soft);
+        }
+        List<Circumstance> circs = new ArrayList<>();
+        if (o.has("circumstances")) {
+            List<Json> cs = soft.arr(o.get("circumstances"), "/circumstances");
+            Set<String> circIds = new HashSet<>();
+            for (int i = 0; cs != null && i < cs.size(); i++) {
+                String p = Check.at("/circumstances", i);
+                Check e = new Check();
+                Circumstance ci = circumstance(cs.get(i), p, opt, e, true);
+                if (ci != null && !circIds.add(ci.id())) {
+                    e.add("duplicate_id", p + "/id", "circumstance \"" + ci.id() + "\" appears twice");
+                }
+                if (ci != null) inMod(ci.id(), modId, p, e);
+                if (keep(e, soft) && ci != null) circs.add(ci);
+            }
+        }
+        return new Parsed.Ok<>(new Loaded<>(new Pack(version, modId, game, spells, groups, circs), disabled,
+                soft.problems, soft.warnings), List.of());
+    }
+
+    /** A vessels file as a server loads it: a bad vessel skips only itself (see {@link #loadPack}). */
+    public static Parsed<Loaded<VesselPack>> loadVessels(Json doc, boolean override) {
+        Check file = new Check();
+        Json.Obj o = file.obj(doc, "");
+        if (o == null) return result(null, file);
+        String version = format(o, "", "spellcrafter.vessels", true, file);
+        String modId = modId(o, file);
+        if (!file.ok()) return result(null, file);
+        Check soft = new Check();
+        soft.keys(o, "", Set.of("format", "format_version", "mod", "game", "note", "vessels"));
+        soft.keys((Json.Obj) o.get("mod"), "/mod", Set.of("id", "name", "version"));
+        String game = o.has("game") ? soft.str(o.get("game"), "/game") : null;
+        if (o.has("note")) soft.str(o.get("note"), "/note");
+        List<String> disabled = new ArrayList<>();
+        List<Vessel> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        List<Json> items = soft.arr(soft.req(o, "vessels", ""), "/vessels");
+        for (int i = 0; items != null && i < items.size(); i++) {
+            String p = Check.at("/vessels", i);
+            Check e = new Check();
+            String off = override ? disabledEntry(items.get(i), p, e) : null;
+            String id = off;
+            Vessel v = null;
+            if (off == null) {
+                v = vessel(items.get(i), p, e);
+                id = v == null ? null : v.id();
+            }
+            if (e.ok() && id != null && !seen.add(id)) e.add("duplicate_id", p + "/id", "vessel \"" + id + "\" appears twice");
+            if (e.ok() && id != null) inMod(id, modId, p, e);
+            if (!keep(e, soft)) continue;
+            if (off != null) disabled.add(off);
+            else if (v != null) out.add(v);
+        }
+        return new Parsed.Ok<>(new Loaded<>(new VesselPack(version, modId, game, out), disabled, soft.problems,
+                soft.warnings), List.of());
+    }
+
+    /** {@code mod.id}, a file-level field: recorded in {@code c} when it's missing or not a string. */
+    private static String modId(Json.Obj o, Check c) {
+        Json.Obj mod = c.obj(c.req(o, "mod", ""), "/mod");
+        return mod == null ? null : c.nonEmptyStr(c.req(mod, "id", "/mod"), "/mod/id");
+    }
+
+    /**
+     * An override's {@code { "id": ..., "disabled": true }}: its id, or null if the entry isn't one (it's then read
+     * as a replacement). {@code disabled} anything but {@code true}, or with other keys, is recorded as a problem.
+     */
+    private static String disabledEntry(Json v, String p, Check c) {
+        if (!(v instanceof Json.Obj o) || !o.has("disabled")) return null;
+        c.keys(o, p, Set.of("id", "disabled"));
+        if (!(o.get("disabled") instanceof Json.Bool b && b.value())) {
+            c.add("invalid", Check.at(p, "disabled"), "\"disabled\" is true, or left out");
+        }
+        String id = qualified(o, "id", p, c);
+        return c.ok() ? id : (id == null ? "" : id);
+    }
+
+    /** Moves one entry's problems and warnings into the file's; true if the entry had no problems. */
+    private static boolean keep(Check entry, Check file) {
+        file.problems.addAll(entry.problems);
+        if (entry.ok()) file.warnings.addAll(entry.warnings);
+        return entry.ok();
+    }
+
+    /**
+     * A pack's groups, each read alone and then checked as a set. A bad group, a later duplicate, every group on a
+     * cycle and a group nested too deep are skipped; the rest load.
+     */
+    private static List<Group> loadGroups(List<Json> docs, String modId, Options opt, Check soft) {
+        Map<String, Group> byId = new LinkedHashMap<>();
+        Map<String, Integer> index = new HashMap<>();
+        for (int i = 0; i < docs.size(); i++) {
+            String p = Check.at("/groups", i);
+            Check e = new Check();
+            Group g = group(docs.get(i), p, e, true);
+            if (g != null && byId.containsKey(g.id())) e.add("duplicate_id", p + "/id", "group \"" + g.id() + "\" appears twice");
+            if (g != null) inMod(g.id(), modId, p, e);
+            if (keep(e, soft) && g != null) {
+                byId.put(g.id(), g);
+                index.put(g.id(), i);
+            }
+        }
+        while (true) {
+            Map<String, Integer> state = new HashMap<>();
+            List<String> path = new ArrayList<>();
+            String cycle = null;
+            for (String id : byId.keySet()) {
+                path.clear();
+                cycle = findCycle(id, byId, state, path);
+                if (cycle != null) break;
+            }
+            if (cycle == null) break;
+            List<String> on = cycleText(path, cycle);
+            String text = String.join(" -> ", on);
+            for (String id : new LinkedHashSet<>(on)) {
+                soft.add("group_cycle", Check.at(Check.at("/groups", index.get(id)), "include"), "groups include each other: " + text);
+                byId.remove(id);
+            }
+        }
+        Map<String, Integer> memo = new HashMap<>();
+        List<Group> out = new ArrayList<>();
+        for (Group g : byId.values()) {
+            int depth = depth(g.id(), byId, memo);
+            if (depth > opt.caps().groupDepth()) {
+                soft.add("depth_exceeded", Check.at(Check.at("/groups", index.get(g.id())), "include"), "group \"" + g.id()
+                        + "\" nests " + depth + " deep, more than the server's group_depth (" + opt.caps().groupDepth() + ")");
+            } else {
+                out.add(g);
+            }
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------------------------------------- helpers

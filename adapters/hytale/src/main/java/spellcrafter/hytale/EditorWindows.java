@@ -28,6 +28,7 @@ import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import com.hypixel.hytale.server.npc.NPCPlugin;
 
+import spellcrafter.core.editor.DraftFacts;
 import spellcrafter.core.editor.Editor;
 import spellcrafter.core.editor.Effect;
 import spellcrafter.core.editor.RecipeRules;
@@ -41,6 +42,7 @@ import spellcrafter.core.model.Model.Vessel;
 import spellcrafter.core.power.Frequencies;
 import spellcrafter.core.power.Gta;
 import spellcrafter.core.window.WindowModel;
+import spellcrafter.hytale.casting.BuiltSpells;
 import spellcrafter.hytale.casting.Content;
 import spellcrafter.hytale.casting.DefaultPack;
 import spellcrafter.hytale.casting.PayloadPort;
@@ -61,11 +63,39 @@ final class EditorWindows {
     private final DefaultPack pack;
     private final Consumer<String> log;
     private final Map<String, WindowModel> windows = new ConcurrentHashMap<>();
+    /** Each player's draft as of their last window event, for {@link EditorConditions}. */
+    private final Map<String, DraftFacts> drafts = new ConcurrentHashMap<>();
+    private final BuiltSpells built;
+    /** The vessel names sent for overridden spells, so an override that goes away gets the mod's own names back. */
+    private Map<String, String> overrideNames = Map.of();
 
     EditorWindows(SpellCrafterPlugin plugin, Path dataDir, Consumer<String> log) {
         this.plugin = plugin;
         this.pack = new DefaultPack(dataDir);
         this.log = log;
+        this.built = new BuiltSpells(dataDir, log);
+    }
+
+    /** What each player last saved, and whether they've cast it ({@code spellcrafter.built}). */
+    BuiltSpells built() {
+        return built;
+    }
+
+    /** The player's editor draft, the open one or the last this session; null when they have none. */
+    DraftFacts draftOf(String playerId) {
+        return drafts.get(playerId);
+    }
+
+    /** Keeps the window's draft for the conditions, and the save when there was one. Call with the model's lock held. */
+    void note(String playerId, WindowModel m, boolean saved) {
+        Editor.Draft d = m.editor().draft();
+        DraftFacts f = DraftFacts.of(d, m.editor().readout());
+        if (f == null) {
+            drafts.remove(playerId); // a deleted spell's draft closes
+            return;
+        }
+        drafts.put(playerId, f);
+        if (saved) built.saved(playerId, d, System.currentTimeMillis());
     }
 
     DefaultPack pack() {
@@ -90,7 +120,7 @@ final class EditorWindows {
         Content c = plugin.content();
         Frequencies f = c.options() == null ? Frequencies.NONE : c.options().frequencies();
         return new Editor.Context(templates(), catalog(), c.profile(), c.settings(), f, recipeRules(), Gta.ZONE_1, author,
-                LocalDate.now().toString());
+                LocalDate.now().toString(), this::castTimeNote);
     }
 
     List<Template> templates() {
@@ -143,6 +173,8 @@ final class EditorWindows {
                 ? s.value() : "Hledjolf:SpellCrafter";
         out.put(mod, new Editor.ModFiles(spells, vessels, false));
         out.put(Editor.DEFAULT_MOD, pack.read());
+        // The server's overrides, so a second save of the same mod adds to its file (release-1.0.1.md 6).
+        out.putAll(pack.overrides());
         return out;
     }
 
@@ -158,9 +190,18 @@ final class EditorWindows {
         synchronized (m) {
             writes = m.takeWrites();
             requests = m.takeRequests();
+            // A delete or an override removed writes files too, but builds nothing (spellcrafter.built).
+            boolean removed = requests.stream().anyMatch(r -> r instanceof WindowModel.Removed);
+            note(playerId, m, !writes.isEmpty() && !removed);
         }
         if (writes.isEmpty() && requests.isEmpty()) return;
-        if (!writes.isEmpty()) write(writes, name);
+        for (WindowModel.Request r : requests) {
+            if (r instanceof WindowModel.Removed x) plugin.actionLog().write(x.kind(), "by", name, "spell", x.spellId());
+        }
+        if (!writes.isEmpty()) {
+            write(writes, name);
+            built.write();
+        }
         Thread t = new Thread(() -> {
             if (!writes.isEmpty()) {
                 plugin.reload();
@@ -177,9 +218,10 @@ final class EditorWindows {
         Map<String, String> schools = schools(writes);
         for (Editor.Write w : writes) {
             Editor.Write out = w;
-            if (w.file().equals("vessels") && w.doc() instanceof Json.Obj d) {
-                String mod = w.where().equals(Editor.DEFAULT_MOD) ? Editor.DEFAULT_MOD : w.where().replace("overrides/", "");
-                out = new Editor.Write(w.where(), w.file(), VesselAssets.bind(d, mod, schools));
+            // An override's vessels keep the original's items (the loader carries their bindings over), so only the
+            // default mod's get item ids here.
+            if (w.file().equals("vessels") && w.doc() instanceof Json.Obj d && w.where().equals(Editor.DEFAULT_MOD)) {
+                out = new Editor.Write(w.where(), w.file(), VesselAssets.bind(d, Editor.DEFAULT_MOD, schools));
             }
             try {
                 Path p = pack.write(out);
@@ -239,6 +281,89 @@ final class EditorWindows {
         if (!names.isEmpty()) RuntimeAssets.lang(names, log);
         if (made > 0) log.accept("registered " + made + " vessel items for saved spells");
         return made;
+    }
+
+    /**
+     * Gives each of our items the cast time of the spell it casts now: an override's, or the mod's own again when the
+     * override has gone. The time is part of the item, so the item is registered again; one that has it already is left
+     * alone. Another mod's items keep their own timing. Off the world threads only.
+     */
+    void retimeItems() {
+        synchronized (itemLock) {
+            retimeItemsNow();
+        }
+    }
+
+    /**
+     * Held while items are registered. Never this object's own lock: loading assets waits on the worlds, and a reload
+     * on a world's thread takes that one for the names.
+     */
+    private final Object itemLock = new Object();
+
+    private void retimeItemsNow() {
+        Content c = plugin.content();
+        RecipeRules rules = null;
+        Map<String, String> names = new LinkedHashMap<>();
+        for (Vessel v : List.copyOf(c.vessels().values())) {
+            Spell s = c.spell(v.spell());
+            String item = Content.hytaleItem(v);
+            if (s == null || item == null || !ours(item)) continue;
+            Long has = RuntimeAssets.castMs(item);
+            if (has == null || has == s.castTime()) continue;
+            Json.Obj doc = obj(plugin.jarText(VesselAssets.SHIPPED_ITEMS + item + ".json"));
+            if (doc != null) {
+                doc = VesselAssets.retimed(doc, s.castTime());
+            } else {
+                // A spell saved in the editor, saved again with another cast time.
+                if (rules == null) rules = recipeRules();
+                doc = VesselAssets.item(v, s, rules == null ? "utility" : rules.school(s.categories()), plugin::hasResource);
+                names.putAll(VesselAssets.lang(v, s));
+            }
+            RuntimeAssets.item(item, doc, log);
+            log.accept("item " + item + ": cast time " + has + " -> " + RuntimeAssets.castMs(item) + " ms (" + s.id() + ")");
+        }
+        if (!names.isEmpty()) RuntimeAssets.lang(names, log);
+    }
+
+    /** Whether a vessel's item is one SpellCrafter makes, in its jar or for a saved spell. */
+    private static boolean ours(String item) {
+        return item.startsWith("SpellCrafter_");
+    }
+
+    /**
+     * What the editor says beside the cast time: the other mods' items that cast this spell, which keep their own
+     * timing. Null when there are none.
+     */
+    String castTimeNote(String spellId) {
+        List<String> items = new ArrayList<>();
+        for (Vessel v : List.copyOf(plugin.content().vessels().values())) {
+            String item = Content.hytaleItem(v);
+            if (v.spell().equals(spellId) && item != null && !ours(item) && !v.kind().equals("potion")) items.add(item);
+        }
+        return items.isEmpty() ? null : "set by the item for " + String.join(", ", items);
+    }
+
+    /**
+     * The names and descriptions of overridden spells' own vessels follow the override (the playtest of
+     * 2026-12-03: the spell was renamed but its scroll wasn't), and go back when the override does. Only
+     * SpellCrafter's items: another mod's lang keys aren't ours to know.
+     */
+    synchronized void refreshOverrideNames() {
+        Content c = plugin.content();
+        Map<String, String> now = new LinkedHashMap<>();
+        Map<String, String> restore = new LinkedHashMap<>();
+        for (Vessel v : c.vessels().values()) {
+            Spell s = c.spell(v.spell());
+            String item = Content.hytaleItem(v);
+            if (s == null || item == null || !item.startsWith("SpellCrafter_") || v.id().startsWith(Editor.DEFAULT_MOD + "/")) continue;
+            Map<String, String> names = VesselAssets.lang(v, s);
+            if (c.overridden(s.id())) now.putAll(names);
+            else for (Map.Entry<String, String> e : names.entrySet()) if (overrideNames.containsKey(e.getKey())) restore.put(e.getKey(), e.getValue());
+        }
+        if (now.equals(overrideNames)) return;
+        overrideNames = now;
+        restore.putAll(now);
+        if (!restore.isEmpty()) RuntimeAssets.lang(restore, log);
     }
 
     // ------------------------------------------------------------------------------------------ requests

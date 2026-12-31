@@ -1,0 +1,150 @@
+{
+  "format": "questgenerator.quests",
+  "format_version": "1.1",
+  "kind": "quest",
+  "id": "showcase-spellbuilding",
+  "type": "side",
+  "title": "spellcrafter.quest.showcase_spellbuilding.title",
+  "summary": "spellcrafter.quest.showcase_spellbuilding.summary",
+  "zone": 1,
+  "showcase": {
+    "kind": "first",
+    "order": 1
+  },
+  "band": "errand",
+  "scope": {
+    "progress": "personal"
+  },
+  "availability": {
+    "start": "command",
+    "repeat": "always"
+  },
+  "steps": [
+    {
+      "id": "template",
+      "journal": "spellcrafter.quest.showcase_spellbuilding.template",
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.draft",
+            "template": "bolt"
+          },
+          "show": "spellcrafter.quest.showcase_spellbuilding.template.show",
+          "hint": "spellcrafter.quest.showcase_spellbuilding.template.hint"
+        }
+      ]
+    },
+    {
+      "id": "effect",
+      "journal": "spellcrafter.quest.showcase_spellbuilding.effect",
+      "requires": {
+        "type": "step",
+        "step": "template",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.draft",
+            "effects_at_least": 2,
+            "burst": true
+          },
+          "show": "spellcrafter.quest.showcase_spellbuilding.effect.show",
+          "hint": "spellcrafter.quest.showcase_spellbuilding.effect.hint"
+        }
+      ]
+    },
+    {
+      "id": "storm",
+      "journal": "spellcrafter.quest.showcase_spellbuilding.storm",
+      "requires": {
+        "type": "step",
+        "step": "effect",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.draft",
+            "riders_at_least": 1
+          },
+          "show": "spellcrafter.quest.showcase_spellbuilding.storm.show",
+          "hint": "spellcrafter.quest.showcase_spellbuilding.storm.hint"
+        }
+      ]
+    },
+    {
+      "id": "zone",
+      "journal": "spellcrafter.quest.showcase_spellbuilding.zone",
+      "requires": {
+        "type": "step",
+        "step": "storm",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.draft",
+            "zone": "1"
+          },
+          "show": "spellcrafter.quest.showcase_spellbuilding.zone.show",
+          "hint": "spellcrafter.quest.showcase_spellbuilding.zone.hint"
+        }
+      ]
+    },
+    {
+      "id": "save",
+      "journal": "spellcrafter.quest.showcase_spellbuilding.save",
+      "requires": {
+        "type": "step",
+        "step": "zone",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.built",
+            "within": 1800
+          },
+          "show": "spellcrafter.quest.showcase_spellbuilding.save.show",
+          "hint": "spellcrafter.quest.showcase_spellbuilding.save.hint"
+        }
+      ]
+    },
+    {
+      "id": "cast",
+      "journal": "spellcrafter.quest.showcase_spellbuilding.cast",
+      "requires": {
+        "type": "step",
+        "step": "save",
+        "is": "complete"
+      },
+      "objectives": [
+        {
+          "type": "wait",
+          "until": {
+            "type": "spellcrafter.built",
+            "within": 1800,
+            "cast": true
+          },
+          "show": "spellcrafter.quest.showcase_spellbuilding.cast.show",
+          "hint": "spellcrafter.quest.showcase_spellbuilding.cast.hint"
+        }
+      ]
+    },
+    {
+      "id": "done",
+      "terminal": "complete",
+      "requires": {
+        "type": "step",
+        "step": "cast",
+        "is": "complete"
+      }
+    }
+  ]
+}

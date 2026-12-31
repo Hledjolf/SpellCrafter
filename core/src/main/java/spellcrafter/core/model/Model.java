@@ -46,9 +46,13 @@ public final class Model {
 
     /**
      * How a spell reaches its target. {@code params} in thousandths ({@code burst.radius} among them). {@code burst} is
-     * the burst's {@code affects} ({@code others}, {@code all}, {@code enemies}; section 7b), null for no burst.
+     * the burst's {@code affects} ({@code others}, {@code all}, {@code enemies}, {@code allies}, {@code other_allies};
+     * section 7b), null for no burst; {@code only} the burst's per-candidate condition, null for none.
      */
-    public record Delivery(String kind, Map<String, Long> params, String burst) {
+    public record Delivery(String kind, Map<String, Long> params, String burst, Condition only) {
+        public Delivery(String kind, Map<String, Long> params, String burst) {
+            this(kind, params, burst, null);
+        }
     }
 
     /**

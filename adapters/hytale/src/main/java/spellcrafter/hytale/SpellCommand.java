@@ -58,6 +58,10 @@ final class SpellCommand extends AbstractCommandCollection {
                 new String[][][] {{}, {filter}});
         add("info", "A spell's details", null, this::info, new String[][][] {{spell}});
         add("editor", "Opens the spell editor", EDITOR, this::editor, new String[][][] {{}});
+        add("delete", "Deletes one of the spells saved with the editor (default)", EDITOR, (c, a) -> remove(c, a, "delete"),
+                new String[][][] {{spell}});
+        add("unoverride", "Removes this server's override of a mod's spell", EDITOR, (c, a) -> remove(c, a, "unoverride"),
+                new String[][][] {{spell}});
         add("give", "Gives a player vessels", GIVE, this::give, new String[][][] {{player, vessel}, {player, vessel, count}});
         add("cast", "Casts any spell with no vessel, mana or cooldown", CAST_ANY, this::cast,
                 new String[][][] {{spellWord}, {spellWord, player}});
@@ -133,6 +137,9 @@ final class SpellCommand extends AbstractCommandCollection {
             return;
         }
         send(ctx, SpellCommands.infoLines(s, plugin.fakePayloads()::describe));
+        if (c.overridden(s.id())) {
+            send(ctx, List.of(Line.of("spellcrafter.cmd.info.override", "mod", s.id().substring(0, s.id().lastIndexOf('/')))));
+        }
     }
 
     private void editor(CommandContext ctx, List<String> args) {
@@ -141,6 +148,36 @@ final class SpellCommand extends AbstractCommandCollection {
         if (self == null || plugin.editors() == null || !plugin.editors().open(self)) {
             send(ctx, Line.of("spellcrafter.cmd.players_only"));
         }
+    }
+
+    /**
+     * {@code /spell delete} and {@code /spell unoverride} (release-1.0.2.md 2d): what the Spells tab's buttons do,
+     * without the second click. Logged, then the content is reloaded.
+     */
+    private void remove(CommandContext ctx, List<String> args, String kind) {
+        Content c = content(ctx);
+        if (c == null) return;
+        Spell s = SpellCommands.findSpell(c, String.join(" ", args));
+        if (s == null) {
+            send(ctx, Line.of("spellcrafter.cmd.no_spell", "spell", String.join(" ", args)));
+            return;
+        }
+        String who = who(ctx.sender());
+        var m = plugin.editorWindow(who);
+        boolean done;
+        String status;
+        synchronized (m) {
+            done = m.remove(kind, s.id());
+            status = m.status();
+            m.takeRequests();
+        }
+        if (!done) {
+            send(ctx, Line.of("spellcrafter.cmd.remove.refused", "reason", status));
+            return;
+        }
+        plugin.actionLog().write(kind, "by", who, "spell", s.id());
+        plugin.applyEditorWrites(m, who);
+        send(ctx, Line.of("spellcrafter.cmd." + kind + ".done", "spell", s.name(), "id", s.id()));
     }
 
     private void give(CommandContext ctx, List<String> args) {

@@ -32,7 +32,8 @@ import spellcrafter.core.registry.Registries;
  *       they hold. Damage doesn't interrupt.</li>
  *   <li><b>Completion</b> ({@link #complete}): evaluate again with the facts as they are now; a FALSE requirement
  *       fizzles; a wand short of mana stops. Otherwise {@link Outcome.Go}: the adapter spends the mana or the
- *       scroll and sends the delivery, and the cooldown (per caster and spell) starts.</li>
+ *       scroll and sends the delivery, and the cooldown (per caster and spell) is set, counted from the cast's
+ *       start (release-1.0.1.md 2).</li>
  *   <li><b>Potions</b> ({@link #drink}): no cast time; a FALSE requirement, or the spell's cooldown (SC-D016), means
  *       it isn't drunk.</li>
  *   <li><b>Once per cast</b>: Hytale runs each interaction step twice (SC-004). Every step is keyed by its chain and
@@ -44,8 +45,13 @@ public final class Casting {
     public static final double INTERRUPT_DISTANCE = 0.5;
     /** How early a completion may come and still count: the game's ticks aren't exact. */
     public static final long EARLY_MS = 100;
-    /** A cast that's neither completed nor interrupted this long after its cast time ended is dropped. */
+    /**
+     * A cast that's neither completed nor interrupted this long after its item's own chain should have ended is
+     * dropped, and its caster told. Counted in server ticks, so a server running slowly doesn't drop casts.
+     */
     public static final long STALE_MS = 2000;
+    /** The game's ticks in a second at full speed. */
+    public static final long TICKS_PER_SECOND = 30;
     /** How late a bolt may land and still count: one game tick or so. Later is past its range. */
     public static final long LATE_MS = 40;
     /** How long a step's outcome is remembered for its repeat. */
@@ -78,8 +84,12 @@ public final class Casting {
         record Started(Spell spell, Vessel vessel, long castMs, Line line) implements Outcome {
         }
 
-        /** Go ahead: spend {@code mana} (wands) or one vessel (scrolls, potions), then deliver {@code plan}. */
-        record Go(Spell spell, Vessel vessel, CastResult.CastPlan plan, long mana, Line line) implements Outcome {
+        /**
+         * Go ahead: take the plan's components, spend {@code mana} (wands) or one vessel (scrolls, potions), then
+         * deliver {@code plan}. {@code asked}: what it was evaluated from, for its rechecks.
+         */
+        record Go(Spell spell, Vessel vessel, CastResult.CastPlan plan, long mana, Line line, CastInput asked)
+                implements Outcome {
         }
     }
 
@@ -87,16 +97,28 @@ public final class Casting {
     public record Step(Outcome outcome, boolean first) {
     }
 
-    /** A cast in progress. */
-    record Pending(Caster at, Spell spell, Vessel vessel, String chain, long startedMs, long castMs) {
+    /** A cast in progress. {@code castMs}: how long the item's chain holds; {@code startedTick}: its world's tick then. */
+    record Pending(Caster at, Spell spell, Vessel vessel, String chain, long startedMs, long castMs, long startedTick) {
+        /** Whether its item's chain should have ended, and the grace too, by this tick. */
+        boolean stale(long tick) {
+            return (tick - startedTick) * 1000 > (castMs + STALE_MS) * TICKS_PER_SECOND;
+        }
     }
 
     /** A bolt in flight, waiting for its hit or its lifetime. */
     public record Flight(String casterId, Spell spell, Vessel vessel, CastResult.CastPlan plan, long mana,
-            String sourceId, long expiresMs) {
+            String sourceId, long expiresMs, CastInput asked) {
+        public Flight(String casterId, Spell spell, Vessel vessel, CastResult.CastPlan plan, long mana, String sourceId,
+                long expiresMs) {
+            this(casterId, spell, vessel, plan, mana, sourceId, expiresMs, null);
+        }
     }
 
-    /** An interrupted cast, for the adapter to tell the caster. */
+    /** An evaluation, and what it was made from. */
+    public record Asked(CastInput in, CastResult result) {
+    }
+
+    /** An interrupted or forgotten cast, for the adapter to tell the caster. */
     public record Interrupt(String casterId, Line line) {
     }
 
@@ -111,6 +133,11 @@ public final class Casting {
     private record Memo(Outcome outcome, long atMs) {
     }
 
+    /** The condition port casts are answered by. */
+    public ConditionPort conditions() {
+        return conditions;
+    }
+
     public Casting(Content content, ConditionPort conditions, Consumer<String> log) {
         this.content = content;
         this.conditions = conditions;
@@ -123,7 +150,17 @@ public final class Casting {
      * The caster used a scroll or wand. {@code chain} identifies this use's interaction chain; {@code mana} is the
      * caster's current mana (null if they have no mana stat).
      */
-    public synchronized Step begin(Caster c, Vessel v, String chain, Double mana, long now) {
+    public Step begin(Caster c, Vessel v, String chain, Double mana, long now) {
+        return begin(c, v, chain, mana, now, null, 0);
+    }
+
+    /**
+     * As above, with {@code itemMs}, how long the used item's own chain holds before it completes (null when it can't
+     * be read: then the spell's cast time), and {@code tick}, the caster's world's tick. The item decides when the
+     * cast completes, so it's the item's time that counts here: another mod's item keeps its own timing, and one of
+     * ours follows its spell once it's registered again.
+     */
+    public synchronized Step begin(Caster c, Vessel v, String chain, Double mana, long now, Long itemMs, long tick) {
         return once(chain + "#begin", now, () -> {
             Spell s = content.spell(v.spell());
             if (s == null) return new Outcome.Refused(Line.of("spellcrafter.cast.unavailable", "spell", v.spell(),
@@ -134,14 +171,15 @@ public final class Casting {
                         "seconds", seconds(until - now)), "cooldown");
             }
             if (pending.containsKey(c.id())) return new Outcome.Refused(null, "already casting");
-            Outcome bad = refusal(s, evaluate(s, c, null));
+            Outcome bad = refusal(s, evaluate(s, c, known(s, c)));
             if (bad != null) return bad;
             if (v.kind().equals("wand") && (mana == null || mana < s.costMana())) {
                 return new Outcome.Refused(Line.of("spellcrafter.cast.no_mana", "spell", s.name(),
                         "cost", Long.toString(s.costMana())), "no mana");
             }
-            pending.put(c.id(), new Pending(c, s, v, chain, now, s.castTime()));
-            return new Outcome.Started(s, v, s.castTime(), Line.of("spellcrafter.cast.begin", "spell", s.name()));
+            long castMs = itemMs == null ? s.castTime() : itemMs;
+            pending.put(c.id(), new Pending(c, s, v, chain, now, castMs, tick));
+            return new Outcome.Started(s, v, castMs, Line.of("spellcrafter.cast.begin", "spell", s.name()));
         });
     }
 
@@ -149,17 +187,26 @@ public final class Casting {
 
     /**
      * Checks the casts in progress of the casters {@code mine} accepts (one world's, say) against where they are now
-     * ({@code where} returns null for a caster who's gone). Returns the casts interrupted.
+     * ({@code where} returns null for a caster who's gone), at that world's {@code tick}. Returns the casts interrupted,
+     * and those forgotten because their completion never came.
      */
     public synchronized List<Interrupt> watch(java.util.function.Predicate<String> mine, Function<String, Caster> where,
-            long now) {
+            long tick) {
         List<Interrupt> out = new ArrayList<>();
         for (Iterator<Pending> it = pending.values().iterator(); it.hasNext();) {
             Pending p = it.next();
             if (!mine.test(p.at().id())) continue;
             Caster c = where.apply(p.at().id());
-            if (c == null || now > p.startedMs() + p.castMs() + STALE_MS) {
+            if (c == null) {
                 it.remove();
+                continue;
+            }
+            if (p.stale(tick)) {
+                it.remove();
+                log.accept("forgot " + p.spell().id() + " for " + c.id() + ": no completion from " + p.at().itemId()
+                        + " after " + (tick - p.startedTick()) + " ticks (the item's cast time " + p.castMs()
+                        + " ms, the spell's " + p.spell().castTime() + " ms)");
+                out.add(new Interrupt(c.id(), Line.of("spellcrafter.cast.faded")));
                 continue;
             }
             String why = null;
@@ -196,7 +243,8 @@ public final class Casting {
             if (q == null || !q.chain().equals(chain)) return new Outcome.Refused(null, "not casting (interrupted)");
             pending.remove(c.id());
             Spell s = q.spell();
-            CastResult r = evaluate(s, c, null);
+            Asked asked = ask(s, c, known(s, c));
+            CastResult r = asked.result();
             Outcome bad = refusal(s, r);
             if (bad != null) return bad;
             long cost = q.vessel().kind().equals("wand") ? s.costMana() : 0;
@@ -204,8 +252,10 @@ public final class Casting {
                 return new Outcome.Refused(Line.of("spellcrafter.cast.no_mana", "spell", s.name(),
                         "cost", Long.toString(cost)), "no mana");
             }
-            if (s.cooldown() > 0) cooldownUntil.put(key(c.id(), s.id()), now + s.cooldown());
-            return new Outcome.Go(s, q.vessel(), (CastResult.CastPlan) r, cost, null);
+            // The cooldown runs from the start of the cast (release-1.0.1.md 2), so a spell's cycle is
+            // max(cast time, cooldown): the pace its damage is rated at. Only a completed cast starts one.
+            if (s.cooldown() > 0) cooldownUntil.put(key(c.id(), s.id()), q.startedMs() + s.cooldown());
+            return new Outcome.Go(s, q.vessel(), (CastResult.CastPlan) r, cost, null, asked.in());
         });
     }
 
@@ -222,11 +272,12 @@ public final class Casting {
                 return new Outcome.Refused(Line.of("spellcrafter.cast.cooldown", "spell", s.name(),
                         "seconds", seconds(until - now)), "cooldown");
             }
-            CastResult r = evaluate(s, c, null);
+            Asked asked = ask(s, c, c.id());
+            CastResult r = asked.result();
             Outcome bad = refusal(s, r);
             if (bad != null) return bad;
             if (s.cooldown() > 0) cooldownUntil.put(key(c.id(), s.id()), now + s.cooldown());
-            return new Outcome.Go(s, v, (CastResult.CastPlan) r, 0, null);
+            return new Outcome.Go(s, v, (CastResult.CastPlan) r, 0, null, asked.in());
         });
     }
 
@@ -263,12 +314,23 @@ public final class Casting {
     /** Bolts past their lifetime ({@code range / speed}): a miss. Returns their handles, to remove from the world. */
     public synchronized List<Object> expired(long now) {
         List<Object> out = new ArrayList<>();
+        for (Spent s : spent(now)) out.add(s.handle());
+        return out;
+    }
+
+    /** A bolt past its lifetime: its handle in the world, and its flight (for the cast API's miss). */
+    public record Spent(Object handle, Flight flight) {
+    }
+
+    /** As {@link #expired}, with each bolt's flight. */
+    public synchronized List<Spent> spent(long now) {
+        List<Spent> out = new ArrayList<>();
         for (Iterator<List<InFlight>> it = flights.values().iterator(); it.hasNext();) {
             List<InFlight> l = it.next();
             for (Iterator<InFlight> j = l.iterator(); j.hasNext();) {
                 InFlight f = j.next();
                 if (now >= f.flight().expiresMs()) {
-                    out.add(f.handle());
+                    out.add(new Spent(f.handle(), f.flight()));
                     j.remove();
                 }
             }
@@ -319,27 +381,89 @@ public final class Casting {
         return out;
     }
 
-    private static Double num(Long milli) {
+    static Double num(Long milli) {
         return milli == null ? null : milli / 1000.0;
     }
 
     // ------------------------------------------------------------------------------------------------ inside
 
     /** {@code /spell cast}: the spell evaluated now for {@code c} at {@code target}, with no vessel, mana or cooldown. */
-    public CastResult evaluateNow(Spell s, Caster c, String target) {
-        return evaluate(s, c, target);
+    public Asked evaluateNow(Spell s, Caster c, String target) {
+        return ask(s, c, target);
+    }
+
+    /** What each effect lets a caller set, by param; null when its provider can't say. The core's caps on a payload. */
+    private volatile Function<String, Map<String, CastInput.Bound>> bounds = e -> null;
+
+    public void bounds(Function<String, Map<String, CastInput.Bound>> f) {
+        bounds = f;
+    }
+
+    /** The provider's bounds per payload the cast may have: the spell's, its riders' and the circumstances' (7a). */
+    private Map<String, Map<String, CastInput.Bound>> providerBounds(Spell s, List<CastInput.InForce> inForce) {
+        Map<String, Map<String, CastInput.Bound>> out = new LinkedHashMap<>();
+        for (Model.Payload p : s.payloads()) putBounds(out, p.id(), p);
+        for (Model.Rider r : s.riders()) for (Model.Payload p : r.add()) putBounds(out, "spell/" + r.id() + "/" + p.id(), p);
+        for (CastInput.InForce f : inForce) {
+            var c = f.circumstance();
+            for (Model.Payload p : c.rider().add()) putBounds(out, "circ:" + c.id() + "/" + p.id(), p);
+        }
+        return out;
+    }
+
+    private void putBounds(Map<String, Map<String, CastInput.Bound>> out, String id, Model.Payload p) {
+        if (p.params().isEmpty() || !(p.fields().get("effect") instanceof Json.Str e)) return;
+        Map<String, CastInput.Bound> b = bounds.apply(e.value());
+        if (b != null) out.put(id, b);
     }
 
     /** Evaluates the spell for this caster, asking the condition port for every leaf the core needs. */
     CastResult evaluate(Spell s, Caster c, String target) {
-        CastInput in = new CastInput(s, List.of(), List.of(), Registries.EMPTY, content.profile(),
-                content.settings(), Map.of(), Facts.NONE, null);
+        return ask(s, c, target).result();
+    }
+
+    /** Who the spell will reach, as far as it's known before it's delivered: the caster for a self spell, else null. */
+    private static String known(Spell s, Caster c) {
+        return s.delivery().kind().equals("self") ? c.id() : null;
+    }
+
+    /**
+     * A bolt or a touch reached {@code target}: the conditions about {@code {spell_target}}, which nobody could answer
+     * when the cast completed, are asked now, and the spell is evaluated with them. Every other answer stays as it was
+     * at the cast. The same evaluation comes back when nothing asks about the target.
+     */
+    public Asked reached(CastInput asked, CastResult.CastPlan plan, String caster, String target) {
+        Asked was = new Asked(asked, plan);
+        if (asked == null || target == null) return was;
+        Facts.Builder b = new Facts.Builder();
+        boolean any = false;
+        for (Condition.Leaf leaf : Evaluator.neededFacts(asked)) {
+            boolean about = leaf.key().contains("{spell_target}");
+            any |= about;
+            if (about) {
+                ConditionPort.Answer a = conditions.answer(leaf.key(), caster, target);
+                b.put(leaf, a.value(), a.reason());
+            } else {
+                Facts.Answer a = asked.facts().get(leaf);
+                b.put(leaf, a.value(), a.reason());
+            }
+        }
+        if (!any) return was;
+        CastInput in = asked.withFacts(b.build());
+        return Evaluator.evaluate(in) instanceof CastResult.CastPlan p ? new Asked(in, p) : was;
+    }
+
+    private Asked ask(Spell s, Caster c, String target) {
+        List<CastInput.InForce> inForce = content.inForce();
+        CastInput in = new CastInput(s, inForce, content.groups(), Registries.EMPTY, content.profile(),
+                content.settings(), providerBounds(s, inForce), Facts.NONE, null);
         Facts.Builder b = new Facts.Builder();
         for (Condition.Leaf leaf : Evaluator.neededFacts(in)) {
             ConditionPort.Answer a = conditions.answer(leaf.key(), c.id(), target);
             b.put(leaf, a.value(), a.reason());
         }
-        return Evaluator.evaluate(in.withFacts(b.build()));
+        CastInput answered = in.withFacts(b.build());
+        return new Asked(answered, Evaluator.evaluate(answered));
     }
 
     /** The player-facing stop for a result that isn't a plan, or null for a plan. */
@@ -363,7 +487,9 @@ public final class Casting {
         StringBuilder b = new StringBuilder();
         for (CastResult.Reason r : rs) {
             if (b.length() > 0) b.append("; ");
-            b.append(r.why() != null ? r.why() : r.id());
+            // A component says which: "missing copper".
+            String of = r.kind().equals("component") ? " " + r.id().substring(r.id().indexOf('/') + 1) : "";
+            b.append(r.why() != null ? r.why() + of : r.id());
         }
         return b.toString();
     }

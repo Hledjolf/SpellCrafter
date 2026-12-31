@@ -39,7 +39,34 @@ final class Rater {
      * cost), both null for a cliff (an unbounded rating). {@code unrated} lists why some payload couldn't be rated at
      * all (then the readout has no grade); {@code flags} are warnings that still allow a grade.
      */
-    record Worth(Long value, Long expected, Placement.Kind kind, List<String> unrated, List<String> flags) {
+    record Worth(Long value, Long expected, Placement.Kind kind, List<String> unrated, List<String> flags, Damage damage) {
+    }
+
+    /**
+     * A cast's expected damage to others (release-1.0.1.md 2, the pace rule): {@code hits} lands at once; each of
+     * {@code dots} deals {@code perCast} over its run, but never faster than {@code perSecond}, its own tick rate, however
+     * often it's cast. All Fixed; chances, pick shares and burst targets already applied.
+     */
+    record Damage(long hits, List<Dot> dots) {
+        Damage {
+            dots = List.copyOf(dots);
+        }
+
+        boolean any() {
+            if (hits > 0) return true;
+            for (Dot d : dots) if (d.perCast() > 0) return true;
+            return false;
+        }
+
+        /** Damage a second when cast every {@code cycle} seconds (Fixed, > 0). */
+        long rate(long cycle) {
+            long r = div(hits, cycle);
+            for (Dot d : dots) r += Fixed.min(div(d.perCast(), cycle), d.perSecond());
+            return r;
+        }
+    }
+
+    record Dot(long perCast, long perSecond) {
     }
 
     /** GTA's expected targets for a burst of radius {@code r} (Fixed): {@code min(pack, 1 + 0.15 r²)}, pack 5. */
@@ -59,6 +86,8 @@ final class Rater {
         Set<String> unrated = new LinkedHashSet<>();
         Set<String> flags = new LinkedHashSet<>();
         Map<String, Long> value = new LinkedHashMap<>(); // payload id -> value × targets; null for a cliff
+        Map<String, Long> hitsOf = new LinkedHashMap<>(); // payload id -> damage landing at once, × targets
+        Map<String, Dot> dotOf = new LinkedHashMap<>(); // payload id -> its damage over time, × targets
         for (Planned p : plan.payloads()) {
             if (p.isReroll()) continue;
             if (!"BuffEffects".equals(p.provider()) || !"apply".equals(p.op())) {
@@ -78,7 +107,15 @@ final class Rater {
             String target = Targeting.target(p.fields(), kindOfDelivery);
             One one = one(e, p.params(), target.equals("caster"), ref, flags);
             value.put(p.id(), one.value == null ? null : target.equals("area") ? mul(one.value, targets) : one.value);
-            if (kind == null && one.kind != null) kind = one.kind;
+            if (!target.equals("caster")) {
+                long n = target.equals("area") ? targets : ONE;
+                hitsOf.put(p.id(), mul(one.hits, n));
+                dotOf.put(p.id(), new Dot(mul(one.dot, n), mul(one.dotPerSecond, n)));
+            }
+            // Only a payload that always applies says what kind of spell it is. A pick option lands only when it's
+            // rolled: Prismatic Spray's one-in-eight Freeze made the whole spray price as crowd control, at 11 mana
+            // instead of its expected roll's 24 (release-1.0.md 5; the playtest of 2026-11-08).
+            if (kind == null && one.kind != null && Targeting.pick(p.fields()) == null) kind = one.kind;
         }
         Long best = 0L, expected = 0L;
         for (Planned p : plan.payloads()) {
@@ -100,7 +137,41 @@ final class Rater {
         if (kind instanceof Placement.Movement) flags.add("mobility");
         if (best == null) flags.add("cliff");
         return new Worth(best, expected, kind == null ? new Placement.Ordinary() : kind, List.copyOf(unrated),
-                List.copyOf(flags));
+                List.copyOf(flags), damage(plan, hitsOf, dotOf));
+    }
+
+    /**
+     * The expected damage of a cast: each payload's by its chance, outside pick groups. In a pick group, each option's
+     * damage counts by its weight share (rerolls as their expected options), all of it as landing at once.
+     */
+    private static Damage damage(CastResult.CastPlan plan, Map<String, Long> hitsOf, Map<String, Dot> dotOf) {
+        long hits = 0;
+        List<Dot> dots = new ArrayList<>();
+        for (Planned p : plan.payloads()) {
+            if (p.isReroll() || Targeting.pick(p.fields()) != null || !hitsOf.containsKey(p.id())) continue;
+            long c = Targeting.chance(p.fields());
+            hits += hitsOf.get(p.id()) * c / 100;
+            Dot d = dotOf.get(p.id());
+            if (d.perCast() > 0) dots.add(new Dot(d.perCast() * c / 100, d.perSecond() * c / 100));
+        }
+        for (Pick g : plan.picks()) {
+            List<Planned> options = new ArrayList<>();
+            Map<String, Long> total = new LinkedHashMap<>();
+            for (Planned p : plan.payloads()) {
+                if (!g.id().equals(Targeting.pick(p.fields()))) continue;
+                if (p.isReroll()) options.add(p);
+                else if (hitsOf.containsKey(p.id())) {
+                    options.add(p);
+                    total.put(p.id(), hitsOf.get(p.id()) + dotOf.get(p.id()).perCast());
+                } else {
+                    options.add(p);
+                    total.put(p.id(), 0L);
+                }
+            }
+            Long x = pickExpected(options, Set.of(), total);
+            if (x != null) hits += x * g.rolls();
+        }
+        return new Damage(hits, dots);
     }
 
     private static Long add(Long a, Long b) {
@@ -150,7 +221,8 @@ final class Rater {
         return sum / total;
     }
 
-    private record One(Long value, Placement.Kind kind) {
+    /** One payload's rating: its value and kind, and its damage at once ({@code hits}) and over time (with its rate). */
+    private record One(Long value, Placement.Kind kind, long hits, long dot, long dotPerSecond) {
     }
 
     private static One one(Effect e, Map<String, Long> params, boolean onSelf, Gta.Reference ref, Set<String> flags) {
@@ -158,7 +230,7 @@ final class Rater {
         Long durMs = params.containsKey("duration") ? params.get("duration") : e.durationMs();
         Long dur = durMs == null ? null : fx(durMs); // null: until removed, so the whole fight
         long fight = ref.fightS();
-        long direct = 0;
+        long direct = 0, hits = 0, dot = 0, dotPerSecond = 0;
         List<Gta.Part> instant = new ArrayList<>();
         List<Gta.Part> lasting = new ArrayList<>();
         boolean lockAll = false, disablesAttack = false;
@@ -168,12 +240,19 @@ final class Rater {
             String type = str(part, "type");
             if (type == null) continue;
             switch (type) {
-                case "hit" -> direct += mul(num(part, "amount"), s);
+                case "hit" -> {
+                    long h = mul(num(part, "amount"), s);
+                    direct += h;
+                    hits += h;
+                }
                 case "damage_over_time" -> {
                     long interval = num(part, "interval");
                     long d = dur == null ? fight : Fixed.min(dur, fight);
                     long ticks = interval > 0 ? Fixed.floor(div(d, interval) + 1) : 0; // +1e-9, as make_samples
-                    direct += ticks * mul(num(part, "amount"), s);
+                    long tick = mul(num(part, "amount"), s);
+                    direct += ticks * tick;
+                    dot += ticks * tick;
+                    if (interval > 0) dotPerSecond += div(tick, interval);
                 }
                 case "instant" -> {
                     String stat = str(part, "stat");
@@ -189,7 +268,17 @@ final class Rater {
                         flags.add("unrated part: instant " + stat + (pct ? " (percent)" : ""));
                     }
                 }
-                case "resist" -> lasting.add(Gta.resistPct(mul(num(part, "amount"), s) * 100, ref, 0L, ONE));
+                case "resist" -> {
+                    long amount = mul(num(part, "amount"), s);
+                    if (onSelf) {
+                        lasting.add(Gta.resistPct(amount * 100, ref, 0L, ONE));
+                    } else if (amount < 0) {
+                        // A vulnerability on the enemy: every hit on it does more, as the caster's damage_pct
+                        // (Vulnerable: resist -1, so +100%, as release-1.0.md 5 prices Prismatic Spray's violet ray).
+                        lasting.add(Gta.damagePct(-amount * 100));
+                    }
+                    // A resistance on the enemy only protects it: 0, as invulnerable on the enemy.
+                }
                 case "outgoing" -> {
                     long m = num(part, "multiplier");
                     if (onSelf) {
@@ -261,7 +350,7 @@ final class Rater {
         Long b = rated(lasting, dur, ref);
         if (a == null || b == null) value = null;
         else value += a + b;
-        return new One(value, kind);
+        return new One(value, kind, onSelf ? 0 : hits, onSelf ? 0 : dot, onSelf ? 0 : dotPerSecond);
     }
 
     /** The value of parts active {@code dur} (null: the whole fight); 0 for none, null for a cliff. */

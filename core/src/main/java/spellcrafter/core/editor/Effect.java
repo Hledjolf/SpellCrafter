@@ -37,6 +37,12 @@ public record Effect(String id, String name, boolean harmful, Long durationMs, L
         }
     }
 
+    /** Whether a spell can set anything on it: a strength, or a duration that isn't fixed. */
+    public boolean settable() {
+        Bound d = callerMaySet.get("duration");
+        return callerMaySet.containsKey("strength") || (d != null && !java.util.Objects.equals(d.min(), d.max()));
+    }
+
     /** Whether BuffEffects described the effect's parts. */
     public boolean described() {
         return parts != null;

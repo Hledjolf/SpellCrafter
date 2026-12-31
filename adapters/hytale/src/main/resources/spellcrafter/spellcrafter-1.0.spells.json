@@ -28,7 +28,7 @@
    },
    "cast": {
     "time": 1.0,
-    "cooldown": 1.5
+    "cooldown": 2.1
    },
    "payloads": [
     {
@@ -73,7 +73,7 @@
    },
    "cast": {
     "time": 1.0,
-    "cooldown": 1.5
+    "cooldown": 2.0
    },
    "payloads": [
     {
@@ -118,7 +118,7 @@
    },
    "cast": {
     "time": 1.0,
-    "cooldown": 1.5
+    "cooldown": 2.1
    },
    "payloads": [
     {
@@ -163,7 +163,7 @@
    },
    "cast": {
     "time": 1.0,
-    "cooldown": 1.5
+    "cooldown": 2.0
    },
    "payloads": [
     {
@@ -1486,7 +1486,7 @@
    },
    "cast": {
     "time": 1.0,
-    "cooldown": 1.5
+    "cooldown": 2.0
    },
    "payloads": [
     {
@@ -1532,7 +1532,7 @@
    },
    "cast": {
     "time": 1.0,
-    "cooldown": 4.0
+    "cooldown": 2.0
    },
    "payloads": [
     {
@@ -1615,7 +1615,7 @@
    },
    "cast": {
     "time": 1.5,
-    "cooldown": 60.0
+    "cooldown": 90.0
    },
    "payloads": [
     {

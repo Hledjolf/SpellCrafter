@@ -45,7 +45,42 @@ public final class FakePayloads implements PayloadPort {
         return r;
     }
 
-    /** Every application asked for, in order. */
+    @Override
+    public int end(String target, String effect) {
+        PayloadPort p = provider;
+        int n = p == null ? 0 : p.end(target, effect);
+        log.accept("end " + effect + " on " + target + ": " + n + " ended" + (p == null ? " [no provider]" : ""));
+        return n;
+    }
+
+    @Override
+    public boolean loaded(String effect) {
+        PayloadPort p = provider;
+        return p == null || p.loaded(effect);
+    }
+
+    @Override
+    public Live live(Lasting.Held h) {
+        PayloadPort p = provider;
+        return p == null ? Live.GONE : p.live(h);
+    }
+
+    @Override
+    public void end(Lasting.Held h) {
+        PayloadPort p = provider;
+        if (p != null) p.end(h);
+        log.accept("ended " + h.as().effect() + " on " + h.as().target() + " (" + h.applicationId() + ")");
+    }
+
+    @Override
+    public Result change(Lasting.Held h, Apply as, double longer) {
+        PayloadPort p = provider;
+        Result r = p == null ? PayloadPort.super.change(h, as, longer) : p.change(h, as, longer);
+        log.accept("change " + as.effect() + " on " + as.target() + " strength=" + h.as().strength() + "->" + as.strength()
+                + " longer=" + longer + ": " + (r.applied() ? "applied" : "refused " + r.code() + " (" + r.message() + ")"));
+        return r;
+    }
+
     @Override
     public spellcrafter.core.editor.Effect describe(String effect) {
         PayloadPort p = provider;
@@ -58,6 +93,7 @@ public final class FakePayloads implements PayloadPort {
         return p == null ? List.of() : p.list();
     }
 
+    /** Every application asked for, in order. */
     public List<Apply> applied() {
         return List.copyOf(applied);
     }
